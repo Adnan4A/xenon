@@ -1,0 +1,30 @@
+[package]
+name = "xenon"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+description = "Standalone frosted horizontal carousel vehicle spawner and repair/wash overlay for PengVIn."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pengvin-mod = { path = "sdk/pengvin-mod" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[profile.release]
+debug = "line-tables-only"
+lto = "thin"
+
+# PengVIn launcher builds mods with this profile.
+[profile.quick]
+inherits = "release"
+lto = "off"
+incremental = true
+
+[workspace]

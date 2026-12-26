@@ -1,0 +1,7 @@
+name = "Xenon"
+version = "0.1.0"
+author = "Adnan4A"
+description = "Standalone frosted carousel vehicle spawner for high-end categories with quick Car Repair and Car Wash actions. No VISE required."
+library = "libxenon.so"
+abi = "1.6"
+enabled = false
