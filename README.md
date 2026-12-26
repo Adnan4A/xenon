@@ -1,6 +1,6 @@
 # Xenon
 
-A standalone native Linux **PengVIn** vehicle spawner and quick-care overlay (**no VISE required**). The menu is a panel anchored to the **top of the screen**: labeled category tabs, a carousel of cards showing **each vehicle's own picture from the game files**, and a readout for the selected vehicle, under a Vice-italic neon `XENON` wordmark.
+A standalone native Linux **PengVIn** vehicle spawner and quick-care overlay (**no VISE required**). The menu is the frosted horizontal carousel ribbon anchored to the **top of the screen, full width left to right**: `VEHICLE` / `TUNE` rail on the left, square gradient cards showing **each vehicle's own picture from the game files**, `(X) SPAWN VEHICLE` on the right, the `L1`/`R1` category scrubber and centered readout below, under a Vice-italic neon `XENON` wordmark.
 
 ![Xenon Logo](assets/xenon_logo.png)
 
@@ -9,11 +9,12 @@ A standalone native Linux **PengVIn** vehicle spawner and quick-care overlay (**
 - **100% Standalone (No VISE):** Pure Rust `cdylib` against the vendored `sdk/pengvin-mod` ABI 1.6 SDK; no C++ toolchain required.
 - **Negligible Overhead:** No game-loop detours or hooks. When closed, `tick` and `overlay` return immediately. One-time startup pattern scan locates the internal vehicle create queue (`submit`), failing safely with a message on unsupported builds.
 - **Real Vehicle Pictures:** Cards show the game's own studio picture of each vehicle, read at runtime from the player's install (`data/ttdb/ui/ttdb_ui.ttpf`, `GRID_SML_L_VEH_<MODEL>` — the same pictures the game's Progress → Vehicles page shows) and decoded on a worker thread, so scrolling never waits on a decode. Xenon ships no vehicle pictures and writes none to disk. If the store cannot be found, the mod log says so and cards fall back to a plain name plate — never drawn placeholder art.
-- **Top-Anchored Menu:** The panel sits at the top of the screen, not the center. All ten categories are labeled tabs (`SUPER`, `SPORTS`, `CLASSICS`, `MUSCLE`, `LUXURY`, `SUVS`, `BIKES`, `HELI`, `PLANES`, `BOATS`) between `L1`/`R1` badges, with the active tab filled in its category color. `VEHICLE`/`TUNE` mode pills, position (`3 / 9`), the `(X)` action, and the selected vehicle's name and details are always visible. Stepping past either end of the carousel slides across the seam instead of rewinding through every card.
-- **High-End Vehicle Carousel (`VEHICLE`):** Curated **59 high-end vehicles** across **10 categories**:
-  - Super, Sports, Sports Classics, Muscle
-  - Luxury, SUVs
-  - Superbikes, Helicopters, Planes, Boats
+- **Top-Anchored Ribbon:** The frosted ribbon runs the full width of the screen at the top, not the center and not a floating panel. Left rail switches `VEHICLE` / `TUNE`; the active card swaps to the Vice magenta-to-gold gradient with a double highlight border; `L1`/`R1` scrub through categories (the readout names the active one); stepping past either end of the carousel slides across the seam instead of rewinding through every card.
+- **Every Vehicle in the Game (`VEHICLE`):** All **327 vehicles** across **16 categories** — not just Progress-page or unlocked cars; hidden models included, each in its respective category:
+  - Super, Sports, Sports Classics, Muscle, Coupes & Sedans
+  - SUVs & Pickups, Off-Road, Vans & Buses
+  - Motorcycles, Bicycles, Boats, Helicopters, Planes
+  - Emergency & Military, Industrial & Utility, Trailers & Trains
 - **Quick Vehicle Care (`TUNE`):**
   - **Car Repair:** Restores body, engine health, petrol tank health, and fixes all tyres.
   - **Car Wash:** Resets vehicle dirt level and clears all dirt layers.

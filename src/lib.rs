@@ -68,7 +68,7 @@ impl NativeMod for XenonMod {
         let data_dir = host.data_dir().to_string();
         host.log(
             LogLevel::Info,
-            "Xenon 0.2.0 initialized (standalone, no VISE)",
+            "Xenon 0.3.0 initialized (standalone, no VISE)",
         );
         Ok(Self {
             host,

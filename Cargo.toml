@@ -1,11 +1,11 @@
 [package]
 name = "xenon"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
 publish = false
-description = "Standalone top-anchored vehicle spawner and repair/wash overlay for PengVIn, with the game's own vehicle pictures."
+description = "Standalone frosted carousel vehicle spawner and repair/wash overlay for PengVIn, with every vehicle and its own game picture."
 
 [lib]
 crate-type = ["cdylib"]

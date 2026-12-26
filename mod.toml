@@ -1,7 +1,7 @@
 name = "Xenon"
-version = "0.2.0"
+version = "0.3.0"
 author = "Adnan4A"
-description = "Standalone top-anchored vehicle spawner with labeled categories, the game's own vehicle pictures, and quick Car Repair and Car Wash actions. No VISE required."
+description = "Standalone frosted carousel vehicle spawner at the top of the screen: every vehicle in the game with its own game picture, plus quick Car Repair and Car Wash. No VISE required."
 library = "libxenon.so"
 abi = "1.6"
 enabled = false

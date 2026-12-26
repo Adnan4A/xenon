@@ -1,7 +1,7 @@
 //! Pure UI and carousel navigation state machine (no host dependencies).
 
 use crate::catalog::{
-    CATEGORIES, CategoryDef, HighEndVehicle, Mode, TUNE_CARDS, TuneAction, TuneCard,
+    CATEGORIES, CategoryDef, VehicleEntry, Mode, TUNE_CARDS, TuneAction, TuneCard,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,7 +111,7 @@ impl UiState {
         }
     }
 
-    pub fn active_vehicle(&self) -> &'static HighEndVehicle {
+    pub fn active_vehicle(&self) -> &'static VehicleEntry {
         let list = self.active_category().vehicles;
         &list[self.vehicle_index.min(list.len() - 1)]
     }
@@ -145,6 +145,14 @@ impl UiState {
         self.scroll_target = 0.0;
         self.category_anim = 0.0;
         self.category_dir = if delta < 0 { -1 } else { 1 };
+    }
+
+    /// 0..1 position of the active category, for the L1/R1 scrubber.
+    pub fn category_progress(&self) -> f32 {
+        if CATEGORIES.len() <= 1 {
+            return 0.0;
+        }
+        self.category_index as f32 / (CATEGORIES.len() - 1) as f32
     }
 
     pub fn activate(&self) -> PendingCommand {

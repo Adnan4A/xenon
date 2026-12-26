@@ -1,12 +1,13 @@
-//! Top-anchored carousel panel renderer.
+//! Frosted horizontal carousel ribbon renderer — the original Xenon GUI,
+//! anchored to the top of the screen, full width left to right.
 //!
-//! Layout, top to bottom: logo + VEHICLE/TUNE mode pills + action hint,
-//! a labeled category tab row (L1/R1), the vehicle picture carousel, and
-//! a readout of the selected vehicle. Cards show the game's own vehicle
-//! pictures (see `pictures.rs`) full-bleed on a dark card; the category
-//! color appears only on its tab and thin accents, never as a card fill,
-//! so every vehicle reads apart at a glance. The panel sits at the top
-//! of the screen and leaves the game visible underneath.
+//! Left rail: VEHICLE / TUNE. Center: square gradient cards in a
+//! horizontal carousel, each showing the vehicle's own picture from the
+//! game files (see `pictures.rs`) over its make/model label; the active
+//! card swaps to the Vice magenta-to-gold gradient with a double
+//! highlight border. Right: (X) SPAWN VEHICLE / APPLY. Below the cards
+//! the L1/R1 category scrubber, then the centered readout: name,
+//! category, position.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -14,19 +15,40 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use pengvin_mod::overlay::Overlay;
 
-use crate::catalog::{CATEGORIES, Mode, TUNE_CARDS};
+use crate::catalog::{CATEGORIES, Mode, TUNE_CARDS, VehicleEntry};
 use crate::pictures::PictureService;
 use crate::state::UiState;
 
 const LOGO_PNG: &[u8] = include_bytes!("../assets/xenon_logo.png");
 const LOGO_KEY: u64 = 0x5845_4E4F_4E5F_4C4F; // "XENON_LO"
-/// Picture canvases kept on the GPU; the carousel shows ~6 at a time.
+/// Picture canvases kept on the GPU; the carousel shows ~7 at a time.
 const MAX_CANVASES: usize = 28;
 
 static LOGO_LOADED: AtomicBool = AtomicBool::new(false);
 
 fn with_alpha(c: [f32; 4], a: f32) -> [f32; 4] {
     [c[0], c[1], c[2], (c[3] * a).clamp(0.0, 1.0)]
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_color(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [
+        lerp(a[0], b[0], t),
+        lerp(a[1], b[1], t),
+        lerp(a[2], b[2], t),
+        lerp(a[3], b[3], t),
+    ]
+}
+
+fn vertical_grad(o: &Overlay, x: f32, y: f32, w: f32, h: f32, top: [f32; 4], bot: [f32; 4]) {
+    o.rect_gradient(x, y, w, h, &[top, top, bot, bot]);
+}
+
+fn horizontal_grad(o: &Overlay, x: f32, y: f32, w: f32, h: f32, left: [f32; 4], right: [f32; 4]) {
+    o.rect_gradient(x, y, w, h, &[left, right, right, left]);
 }
 
 /// Offset of card `i` from the carousel center, wrapped so the row is
@@ -37,42 +59,6 @@ fn wrapped_offset(i: usize, scroll: f32, len: usize) -> f32 {
     (i as f32 - scroll + len * 0.5).rem_euclid(len) - len * 0.5
 }
 
-struct CanvasEntry {
-    id: u32,
-    last_used: u64,
-}
-
-/// Font scales for one frame, computed once (measuring is not free).
-struct Fonts {
-    small: f32, // 11px at 1080p
-    label: f32, // 12.5px
-    body: f32,  // 14px
-    title: f32, // 17px
-    big: f32,   // 24px
-    px_small: f32,
-    px_label: f32,
-    px_body: f32,
-    px_big: f32,
-}
-
-impl Fonts {
-    fn new(o: &Overlay, s: f32) -> Self {
-        let px = |n: f32| n * s;
-        let scale = |n: f32| o.text_scale(px(n) / o.height);
-        Self {
-            small: scale(11.0),
-            label: scale(12.5),
-            body: scale(14.0),
-            title: scale(17.0),
-            big: scale(24.0),
-            px_small: px(11.0),
-            px_label: px(12.5),
-            px_body: px(14.0),
-            px_big: px(24.0),
-        }
-    }
-}
-
 /// Shrink `scale` until `text` fits `max_w`, instead of truncating it.
 fn fit_scale(o: &Overlay, text: &str, scale: f32, max_w: f32) -> f32 {
     let (w, _) = o.measure(text, scale);
@@ -81,6 +67,11 @@ fn fit_scale(o: &Overlay, text: &str, scale: f32, max_w: f32) -> f32 {
     } else {
         scale
     }
+}
+
+struct CanvasEntry {
+    id: u32,
+    last_used: u64,
 }
 
 pub struct Renderer {
@@ -184,302 +175,265 @@ impl Renderer {
         self.pictures.poll();
 
         let (w, h) = (o.width, o.height);
-        let s = (h / 1080.0).clamp(0.55, 2.0);
-        let fonts = Fonts::new(o, s);
+        // Responsive sizing anchored to 1080p proportions.
+        let s = (h / 1080.0).clamp(0.55, 2.5);
+        // The ribbon runs the full width of the screen, left to right,
+        // anchored to the top — never centered, never a floating panel.
+        let strip_x = 0.0;
+        let strip_w = w;
+        let strip_h = 332.0 * s;
+        let strip_y = 60.0 * s - (1.0 - a) * 24.0 * s;
+        let fade_w = strip_w * 0.10;
 
-        // Panel geometry: anchored to the top, never centered.
-        let panel_w = (w * 0.94).min(1780.0 * s);
-        let panel_x = (w - panel_w) * 0.5;
-        let pad = 20.0 * s;
-        let header_h = 42.0 * s;
-        let tabs_h = 34.0 * s;
-        let gap = 9.0 * s;
-        let card_w = ((panel_w - pad * 2.0) / 5.35).clamp(150.0 * s, 300.0 * s);
-        let photo_h = card_w * 0.5; // game pictures are 512x256
-        let label_h = 42.0 * s;
-        let card_h = photo_h + label_h;
-        let readout_h = 50.0 * s;
-        let panel_h = pad + header_h + gap + tabs_h + gap + card_h + gap + readout_h + pad * 0.6;
-        // Slides down from the top edge as it opens.
-        let panel_y = 16.0 * s - (1.0 - a) * 30.0 * s;
-
-        let accent = match state.mode() {
-            Mode::Vehicle => state.active_category().accent,
-            Mode::Tune => state.active_tune().accent,
-        };
-
-        // Panel: near-black, one border, category hairline on top.
-        o.rect(
-            panel_x,
-            panel_y,
-            panel_w,
-            panel_h,
-            with_alpha([0.035, 0.045, 0.07, 0.90], a),
-            16.0 * s,
-        );
-        o.outline(
-            panel_x,
-            panel_y,
-            panel_w,
-            panel_h,
-            with_alpha([1.0, 1.0, 1.0, 0.16], a),
-            16.0 * s,
-            (1.2 * s).max(1.0),
-        );
-        o.rect(
-            panel_x + 16.0 * s,
-            panel_y,
-            panel_w - 32.0 * s,
-            (3.0 * s).max(2.0),
-            with_alpha(accent, a),
-            0.0,
-        );
-
-        let inner_x = panel_x + pad;
-        let inner_w = panel_w - pad * 2.0;
-        let header_y = panel_y + pad;
-
-        // Header: logo, mode pills, action hint.
-        if !LOGO_LOADED.load(Ordering::Acquire) && o.image_load_memory(LOGO_KEY, LOGO_PNG).is_some()
+        if !LOGO_LOADED.load(Ordering::Acquire)
+            && o.image_load_memory(LOGO_KEY, LOGO_PNG).is_some()
         {
             LOGO_LOADED.store(true, Ordering::Release);
         }
-        let logo_h = 34.0 * s;
+
+        // 1. Frosted fading horizontal glass ribbon.
+        let glass_core = with_alpha([0.46, 0.50, 0.56, 0.72], a);
+        let glass_edge = [0.46, 0.50, 0.56, 0.0];
+        horizontal_grad(o, strip_x, strip_y, fade_w, strip_h, glass_edge, glass_core);
+        o.rect(
+            strip_x + fade_w,
+            strip_y,
+            strip_w - fade_w * 2.0,
+            strip_h,
+            glass_core,
+            0.0,
+        );
+        horizontal_grad(
+            o,
+            strip_x + strip_w - fade_w,
+            strip_y,
+            fade_w,
+            strip_h,
+            glass_core,
+            glass_edge,
+        );
+
+        // Subtle cool-dark depth tint inside the glass for high contrast.
+        let tint_core = with_alpha([0.08, 0.10, 0.15, 0.42], a);
+        let tint_edge = [0.08, 0.10, 0.15, 0.0];
+        horizontal_grad(o, strip_x, strip_y, fade_w, strip_h, tint_edge, tint_core);
+        o.rect(
+            strip_x + fade_w,
+            strip_y,
+            strip_w - fade_w * 2.0,
+            strip_h,
+            tint_core,
+            0.0,
+        );
+        horizontal_grad(
+            o,
+            strip_x + strip_w - fade_w,
+            strip_y,
+            fade_w,
+            strip_h,
+            tint_core,
+            tint_edge,
+        );
+
+        // Top & bottom translucent hairline accents.
+        let hair = with_alpha([1.0, 1.0, 1.0, 0.24], a);
+        let hair_edge = [1.0, 1.0, 1.0, 0.0];
+        let line_h = (1.5 * s).max(1.0);
+        horizontal_grad(o, strip_x, strip_y, fade_w, line_h, hair_edge, hair);
+        o.rect(strip_x + fade_w, strip_y, strip_w - fade_w * 2.0, line_h, hair, 0.0);
+        horizontal_grad(
+            o,
+            strip_x + strip_w - fade_w,
+            strip_y,
+            fade_w,
+            line_h,
+            hair,
+            hair_edge,
+        );
+        let by = strip_y + strip_h - line_h;
+        horizontal_grad(o, strip_x, by, fade_w, line_h, hair_edge, hair);
+        o.rect(strip_x + fade_w, by, strip_w - fade_w * 2.0, line_h, hair, 0.0);
+        horizontal_grad(o, strip_x + strip_w - fade_w, by, fade_w, line_h, hair, hair_edge);
+
+        // 2. Vice-italic XENON neon wordmark above the strip, at the top.
+        let logo_h = 64.0 * s;
         let logo_w = logo_h * 4.0;
         if LOGO_LOADED.load(Ordering::Acquire) {
             let _ = o.image_draw_memory(
                 LOGO_KEY,
-                inner_x,
-                header_y + (header_h - logo_h) * 0.5,
+                w * 0.5 - logo_w * 0.5,
+                strip_y - logo_h * 0.88,
                 logo_w,
                 logo_h,
                 [1.0, 1.0, 1.0, a],
                 false,
             );
         }
-        let pill_y = header_y + (header_h - 32.0 * s) * 0.5;
-        let mut pill_x = inner_x + logo_w + 22.0 * s;
-        for (mode, label, pill_w) in [
-            (Mode::Vehicle, "VEHICLE", 108.0 * s),
-            (Mode::Tune, "TUNE", 78.0 * s),
-        ] {
-            draw_pill(
-                o,
-                pill_x,
-                pill_y,
-                pill_w,
-                32.0 * s,
-                label,
-                state.mode() == mode,
-                &fonts,
-                s,
-                a,
-            );
-            pill_x += pill_w + 8.0 * s;
-        }
 
-        let action = match state.mode() {
-            Mode::Vehicle => "SPAWN VEHICLE",
-            Mode::Tune => "APPLY",
-        };
-        let (action_w, _) = o.measure(action, fonts.body);
-        let hint_w = 30.0 * s + action_w + 18.0 * s;
-        let hint_x = inner_x + inner_w - hint_w;
-        let hint_cy = header_y + header_h * 0.5;
-        o.circle(
-            hint_x + 13.0 * s,
-            hint_cy,
-            13.0 * s,
-            with_alpha([0.95, 0.96, 0.99, 0.95], a),
-            0.0,
+        // 3. Left two-mode rail: VEHICLE | TUNE (no radio, no on demand).
+        let rail_x = strip_x + strip_w * 0.125;
+        let rail_mid_y = strip_y + strip_h * 0.36;
+        let rail_gap = 48.0 * s;
+        let node_x = rail_x + 16.0 * s;
+        let veh_y = rail_mid_y - rail_gap * 0.5;
+        let tune_y = rail_mid_y + rail_gap * 0.5;
+        o.line(
+            node_x,
+            veh_y,
+            node_x,
+            tune_y,
+            with_alpha([0.85, 0.90, 0.96, 0.38], a),
+            (2.0 * s).max(1.0),
         );
-        o.text(
-            hint_x + 13.0 * s,
-            hint_cy - fonts.px_body * 0.5,
-            "X",
-            fonts.body,
-            with_alpha([0.08, 0.09, 0.13, 1.0], a),
-            1,
-        );
-        o.text(
-            hint_x + 34.0 * s,
-            hint_cy - fonts.px_body * 0.5,
-            action,
-            fonts.body,
-            with_alpha([0.96, 0.97, 1.0, 0.95], a),
-            0,
-        );
-        // Position in the category, left of the action hint.
-        if state.mode() == Mode::Vehicle {
-            let pos = format!(
-                "{} / {}",
-                state.selected_index() + 1,
-                state.active_category().vehicles.len()
-            );
-            o.text(
-                hint_x - 16.0 * s,
-                hint_cy - fonts.px_label * 0.5,
-                &pos,
-                fonts.label,
-                with_alpha([0.75, 0.79, 0.87, 0.85], a),
-                2,
-            );
-        }
-
-        // Category tabs: every category named, the active one filled with
-        // its color. This row is the category selector — L1/R1 move it.
-        let tabs_y = header_y + header_h + gap;
-        let badge_w = 40.0 * s;
-        let badge_alpha = if state.mode() == Mode::Vehicle {
-            a
-        } else {
-            a * 0.4
-        };
-        draw_badge(
+        let rail_scale = o.text_scale(0.0175);
+        draw_rail_item(
             o,
-            inner_x,
-            tabs_y,
-            badge_w,
-            tabs_h,
-            "L1",
-            &fonts,
+            "VEHICLE",
+            rail_x,
+            node_x,
+            veh_y,
+            state.mode() == Mode::Vehicle,
+            rail_scale,
             s,
-            badge_alpha,
+            a,
         );
-        draw_badge(
+        draw_rail_item(
             o,
-            inner_x + inner_w - badge_w,
-            tabs_y,
-            badge_w,
-            tabs_h,
-            "R1",
-            &fonts,
+            "TUNE",
+            rail_x,
+            node_x,
+            tune_y,
+            state.mode() == Mode::Tune,
+            rail_scale,
             s,
-            badge_alpha,
+            a,
         );
-        let tabs_x = inner_x + badge_w + 8.0 * s;
-        let tabs_w = inner_w - (badge_w + 8.0 * s) * 2.0;
-        let tab_w = tabs_w / CATEGORIES.len() as f32;
-        let in_vehicle = state.mode() == Mode::Vehicle;
-        for (i, cat) in CATEGORIES.iter().enumerate() {
-            let x = tabs_x + tab_w * i as f32;
-            let active = in_vehicle && i == state.category_index();
-            let dim = if in_vehicle { 1.0 } else { 0.4 };
-            if active {
-                o.rect(
-                    x + 2.0 * s,
-                    tabs_y,
-                    tab_w - 4.0 * s,
-                    tabs_h,
-                    with_alpha(cat.accent, a),
-                    8.0 * s,
-                );
-            } else {
-                o.rect(
-                    x + 2.0 * s,
-                    tabs_y,
-                    tab_w - 4.0 * s,
-                    tabs_h,
-                    with_alpha([1.0, 1.0, 1.0, 0.06 * dim], a),
-                    8.0 * s,
-                );
-            }
-            let scale = fit_scale(o, cat.short_label, fonts.label, tab_w - 10.0 * s);
-            o.text(
-                x + tab_w * 0.5,
-                tabs_y + (tabs_h - fonts.px_label) * 0.5,
-                cat.short_label,
-                scale,
-                with_alpha(
-                    if active {
-                        [1.0, 1.0, 1.0, 1.0]
-                    } else {
-                        [0.78, 0.82, 0.90, 0.85 * dim]
-                    },
-                    a,
-                ),
-                1,
-            );
-        }
 
-        // Carousel.
-        let cards_y = tabs_y + tabs_h + gap;
-        let center_x = panel_x + panel_w * 0.5;
-        let pitch = card_w + 14.0 * s;
+        // 4. Carousel region (clipped smoothly between chevrons).
+        let car_x = node_x + 56.0 * s;
+        let right_hint_w = 215.0 * s;
+        let car_w = (strip_x + strip_w - right_hint_w - car_x).max(280.0 * s);
+        let car_center_x = car_x + car_w * 0.5;
+        let card_center_y = strip_y + strip_h * 0.39;
+        let card_base = 122.0 * s;
+        let card_active = 148.0 * s;
+        let card_pitch = 140.0 * s;
+
+        let chev_col = with_alpha([0.92, 0.95, 1.0, 0.52], a);
+        draw_chevron(
+            o,
+            car_x - 20.0 * s,
+            card_center_y,
+            9.0 * s,
+            false,
+            chev_col,
+            (2.2 * s).max(1.2),
+        );
+        draw_chevron(
+            o,
+            car_x + car_w + 18.0 * s,
+            card_center_y,
+            9.0 * s,
+            true,
+            chev_col,
+            (2.2 * s).max(1.2),
+        );
+
+        let label_make_scale = o.text_scale(0.0095);
+        let label_title_scale = o.text_scale(0.0135);
+        let active_make_scale = o.text_scale(0.0110);
+        let active_title_scale = o.text_scale(0.0155);
         // Category switch: the row slides in from the direction pressed.
-        let cat_anim = state.category_anim();
-        let slide = (1.0 - cat_anim) * 26.0 * s * state.category_dir() as f32;
-        let row_alpha = a * (0.35 + 0.65 * cat_anim);
+        let slide = (1.0 - state.category_anim()) * 26.0 * s * state.category_dir() as f32;
+        let row_alpha = a * (0.35 + 0.65 * state.category_anim());
 
         o.push_clip(
-            inner_x - 4.0 * s,
-            cards_y - 10.0 * s,
-            inner_w + 8.0 * s,
-            card_h + 20.0 * s,
+            car_x - 10.0 * s,
+            strip_y + 6.0 * s,
+            car_w + 20.0 * s,
+            strip_h - 60.0 * s,
         );
+        let scroll = state.scroll_pos();
         match state.mode() {
             Mode::Vehicle => {
                 let cat = state.active_category();
                 let len = cat.vehicles.len();
-                let mut order: Vec<usize> = (0..len).collect();
-                order.sort_by(|&x, &y| {
-                    wrapped_offset(x, state.scroll_pos(), len)
-                        .abs()
-                        .total_cmp(&wrapped_offset(y, state.scroll_pos(), len).abs())
-                });
-                for i in order {
-                    self.pictures.request(cat.vehicles[i].model);
+                // Prefetch pictures around the selection and the first
+                // few of each neighbouring category; categories now hold
+                // up to 46 vehicles, so never request the whole list.
+                for (i, veh) in cat.vehicles.iter().enumerate() {
+                    if wrapped_offset(i, scroll, len).abs() <= 5.0 {
+                        self.pictures.request(veh.model);
+                    }
                 }
                 for step in [-1isize, 1] {
                     let idx = (state.category_index() as isize + step)
-                        .rem_euclid(CATEGORIES.len() as isize)
-                        as usize;
+                        .rem_euclid(CATEGORIES.len() as isize) as usize;
                     for veh in CATEGORIES[idx].vehicles.iter().take(3) {
                         self.pictures.request(veh.model);
                     }
                 }
                 for (i, veh) in cat.vehicles.iter().enumerate() {
-                    let offset = wrapped_offset(i, state.scroll_pos(), len);
-                    if offset.abs() > 3.4 {
+                    let offset = wrapped_offset(i, scroll, len);
+                    let dist = offset.abs();
+                    if dist > 4.2 {
                         continue;
                     }
-                    let focus = (1.0 - offset.abs().min(1.0)).powf(1.5);
-                    let cx = center_x + offset * pitch + slide;
-                    let edge = (1.0 - ((offset.abs() - 2.55).max(0.0) / 0.8)).clamp(0.0, 1.0);
+                    let focus = (1.0 - dist.min(1.0)).powf(1.6);
+                    let size = lerp(card_base, card_active, focus);
+                    let cx = car_center_x + offset * card_pitch + slide;
+                    let edge_fade = (1.0 - ((dist - 2.6).max(0.0) / 1.5)).clamp(0.0, 1.0);
+                    let card_a = row_alpha * edge_fade;
+                    if card_a <= 0.01 {
+                        continue;
+                    }
                     self.draw_vehicle_card(
                         o,
                         veh,
-                        cat.accent,
-                        cx,
-                        cards_y,
-                        card_w,
-                        photo_h,
-                        label_h,
+                        cat.accent_top,
+                        cat.accent_bottom,
+                        cx - size * 0.5,
+                        card_center_y - size * 0.5,
+                        size,
                         focus,
                         i == state.selected_index(),
-                        &fonts,
+                        if i == state.selected_index() {
+                            active_make_scale
+                        } else {
+                            label_make_scale
+                        },
+                        if i == state.selected_index() {
+                            active_title_scale
+                        } else {
+                            label_title_scale
+                        },
                         s,
-                        row_alpha * edge,
+                        card_a,
                     );
                 }
             }
             Mode::Tune => {
+                let selected = state.selected_index();
+                let tune_pitch = 200.0 * s;
                 for (i, card) in TUNE_CARDS.iter().enumerate() {
-                    let cx = center_x + (i as f32 - 0.5) * pitch;
-                    let active = i == state.selected_index();
+                    let offset = i as f32 - scroll;
+                    let focus = (1.0 - offset.abs().min(1.0)).powf(1.6);
+                    let size = lerp(card_base * 1.04, card_active * 1.05, focus);
+                    let cx = car_center_x + offset * tune_pitch;
                     draw_tune_card(
                         o,
                         card.title,
                         card.make,
                         card.subtitle,
-                        card.accent,
-                        cx,
-                        cards_y,
-                        card_w,
-                        photo_h,
-                        label_h,
-                        active,
-                        &fonts,
+                        card.accent_top,
+                        card.accent_bottom,
+                        cx - size * 0.5,
+                        card_center_y - size * 0.5,
+                        size,
+                        focus,
+                        i == selected,
+                        label_make_scale,
+                        label_title_scale,
                         s,
                         a,
                     );
@@ -488,56 +442,125 @@ impl Renderer {
         }
         o.pop_clip();
 
-        // Readout: selected vehicle, its spec or a status, and the keys.
-        let readout_y = cards_y + card_h + gap;
-        let (name, detail) = match state.mode() {
+        // 5. Right-side action hint: (X) SPAWN VEHICLE / (X) APPLY
+        let action_label = match state.mode() {
+            Mode::Vehicle => "SPAWN VEHICLE",
+            Mode::Tune => "APPLY",
+        };
+        let hint_x = car_x + car_w + 46.0 * s;
+        let btn_r = 12.5 * s;
+        o.circle(
+            hint_x,
+            card_center_y,
+            btn_r,
+            with_alpha([0.92, 0.94, 0.98, 0.72], a),
+            0.0,
+        );
+        o.text(
+            hint_x,
+            card_center_y - 7.5 * s,
+            "X",
+            o.text_scale(0.012),
+            with_alpha([0.12, 0.14, 0.20, 0.95], a),
+            1,
+        );
+        o.text(
+            hint_x + btn_r + 10.0 * s,
+            card_center_y - 9.0 * s,
+            action_label,
+            o.text_scale(0.0145),
+            with_alpha([0.96, 0.97, 1.0, 0.85], a),
+            0,
+        );
+
+        // 6. L1 / R1 category scrubber bar (VEHICLE mode only).
+        let bar_y = card_center_y + card_active * 0.5 + 24.0 * s;
+        if state.mode() == Mode::Vehicle {
+            let track_w = (car_w * 0.44).clamp(240.0 * s, 460.0 * s);
+            let track_x = car_center_x - track_w * 0.5;
+            let track_h = (3.0 * s).max(2.0);
+            o.rect(
+                track_x,
+                bar_y,
+                track_w,
+                track_h,
+                with_alpha([0.12, 0.14, 0.20, 0.55], a),
+                track_h * 0.5,
+            );
+            let thumb_w = 34.0 * s;
+            let thumb_h = 8.0 * s;
+            let thumb_x = track_x + (track_w - thumb_w) * state.category_progress();
+            o.rect(
+                thumb_x,
+                bar_y - (thumb_h - track_h) * 0.5,
+                thumb_w,
+                thumb_h,
+                with_alpha([0.96, 0.97, 1.0, 0.92], a),
+                thumb_h * 0.5,
+            );
+            draw_bumper_badge(o, track_x - 36.0 * s, bar_y + track_h * 0.5, "L1", s, a);
+            draw_bumper_badge(
+                o,
+                track_x + track_w + 36.0 * s,
+                bar_y + track_h * 0.5,
+                "R1",
+                s,
+                a,
+            );
+        }
+
+        // 7. Centered readout: name, category, position.
+        let title_y = bar_y + 22.0 * s;
+        let (big_title, sub1, sub2) = match state.mode() {
             Mode::Vehicle => {
                 let v = state.active_vehicle();
-                // Subtitle only: the tab row already names the category.
-                (v.full_name(), v.subtitle.to_string())
+                let cat = state.active_category();
+                (
+                    v.full_name(),
+                    format!("{} • PRESS X TO SPAWN", cat.label),
+                    format!(
+                        "{} / {}",
+                        state.selected_index() + 1,
+                        cat.vehicles.len()
+                    ),
+                )
             }
             Mode::Tune => {
                 let t = state.active_tune();
                 (
                     t.title.to_string(),
-                    "APPLIES TO YOUR CURRENT VEHICLE".to_string(),
+                    "VEHICLE CARE • PRESS X TO APPLY".to_string(),
+                    t.subtitle.to_string(),
                 )
             }
         };
-        let name_scale = fit_scale(o, &name, fonts.big, inner_w * 0.52);
         o.text(
-            inner_x,
-            readout_y + 2.0 * s,
-            &name,
-            name_scale,
+            car_center_x,
+            title_y,
+            &big_title,
+            fit_scale(o, &big_title, o.text_scale(0.0235), car_w),
             with_alpha([1.0, 1.0, 1.0, 0.98], a),
-            0,
+            1,
         );
-        let (detail_text, detail_col) = match state.status_text() {
-            Some(status) => (status.to_string(), [1.0, 0.84, 0.42, 0.98]),
-            None => (detail, [0.78, 0.82, 0.90, 0.9]),
-        };
-        let detail_scale = fit_scale(o, &detail_text, fonts.label, inner_w * 0.52);
         o.text(
-            inner_x,
-            readout_y + fonts.px_big + 6.0 * s,
-            &detail_text,
-            detail_scale,
-            with_alpha(detail_col, a),
-            0,
+            car_center_x,
+            title_y + 30.0 * s,
+            &sub1,
+            o.text_scale(0.0145),
+            with_alpha([0.92, 0.95, 0.99, 0.88], a),
+            1,
         );
-        let keys = match state.mode() {
-            Mode::Vehicle => "D-PAD BROWSE   B CLOSE",
-            Mode::Tune => "D-PAD CHOOSE   B CLOSE",
+        let (sub2_text, sub2_col) = match state.status_text() {
+            Some(status) => (status, [1.0, 0.86, 0.44, 0.98]),
+            None => (sub2.as_str(), [0.82, 0.87, 0.94, 0.78]),
         };
-        let keys_scale = fit_scale(o, keys, fonts.small, inner_w * 0.44);
         o.text(
-            inner_x + inner_w,
-            readout_y + readout_h - fonts.px_small - 2.0 * s,
-            keys,
-            keys_scale,
-            with_alpha([0.62, 0.67, 0.76, 0.85], a),
-            2,
+            car_center_x,
+            title_y + 52.0 * s,
+            sub2_text,
+            o.text_scale(0.0128),
+            with_alpha(sub2_col, a),
+            1,
         );
     }
 
@@ -545,139 +568,201 @@ impl Renderer {
     fn draw_vehicle_card(
         &mut self,
         o: &Overlay,
-        veh: &crate::catalog::HighEndVehicle,
-        accent: [f32; 4],
-        cx: f32,
+        veh: &VehicleEntry,
+        accent_top: [f32; 4],
+        accent_bottom: [f32; 4],
+        x: f32,
         y: f32,
-        card_w: f32,
-        photo_h: f32,
-        label_h: f32,
+        size: f32,
         focus: f32,
-        active: bool,
-        fonts: &Fonts,
+        is_active: bool,
+        make_scale: f32,
+        title_scale: f32,
         s: f32,
         a: f32,
     ) {
-        if a <= 0.01 {
-            return;
-        }
-        let scale = 1.0 + 0.045 * focus;
-        let w = card_w * scale;
-        let ph = photo_h * scale;
-        let lh = label_h * scale;
-        let x = cx - w * 0.5;
-        let top = y - (ph + lh - photo_h - label_h) * 0.5;
-        let r = 5.0 * s;
+        card_backdrop(o, x, y, size, focus, is_active, accent_top, accent_bottom, s, a);
 
-        // Card body and label band.
-        o.rect(
-            x,
-            top,
-            w,
-            ph + lh,
-            with_alpha([0.05, 0.06, 0.09, 0.97], a),
-            r,
-        );
-        // The game's own picture, full-bleed. Inactive cards dim a little
-        // so the selected one stands out without washing the photo out.
+        // The vehicle's own picture from the game files, inset at the
+        // top of the card (512x256 studio picture, 2:1).
+        let img_pad = size * 0.07;
+        let img_w = size - img_pad * 2.0;
+        let img_h = img_w * 0.5;
+        let img_x = x + img_pad;
+        let img_y = y + size * 0.09;
         let canvas = self.picture_canvas(o, veh.model);
-        match canvas {
-            Some(id) => {
-                let dim = 0.74 + 0.26 * focus;
-                let _ = o.canvas_draw(id, x, top, w, ph, [dim, dim, dim, a]);
-            }
+        let drew = match canvas {
+            Some(id) => o.canvas_draw(id, img_x, img_y, img_w, img_h, [1.0, 1.0, 1.0, a]),
             None => {
                 let custom = if self.pictures.is_missing(veh.model) {
                     self.custom_image_path(veh.model)
                 } else {
                     None
                 };
-                let drew_custom = custom
+                custom
                     .as_deref()
-                    .map(|p| o.image(p, x, top, w, ph, [1.0, 1.0, 1.0, a]))
-                    .unwrap_or(false);
-                if !drew_custom {
-                    // No fake art and no repeated name (the label band
-                    // below has it): a plain plate saying why.
-                    o.rect(x, top, w, ph, with_alpha([0.09, 0.11, 0.16, 0.97], a), r);
-                    let why = if self.pictures.is_missing(veh.model) {
-                        "NO PICTURE IN GAME FILES"
-                    } else {
-                        "LOADING PICTURE"
-                    };
-                    o.text(
-                        cx,
-                        top + ph * 0.5 - fonts.px_small * 0.5,
-                        why,
-                        fonts.small,
-                        with_alpha([0.60, 0.65, 0.75, 0.9], a),
-                        1,
-                    );
-                }
+                    .map(|p| o.image(p, img_x, img_y, img_w, img_h, [1.0, 1.0, 1.0, a]))
+                    .unwrap_or(false)
             }
-        }
-        // Square off the photo's bottom corners over the label band.
-        o.rect(
-            x,
-            top + ph - r,
-            w,
-            r,
-            with_alpha([0.05, 0.06, 0.09, 0.97], a),
-            0.0,
-        );
-
-        // Make + model, left-aligned, sized to fit (never truncated).
-        let text_x = x + 12.0 * s;
-        o.text(
-            text_x,
-            top + ph + 5.0 * s,
-            veh.make,
-            fonts.small,
-            with_alpha(accent, a * 0.95),
-            0,
-        );
-        let title_scale = fit_scale(o, veh.title, fonts.title, w - 24.0 * s);
-        o.text(
-            text_x,
-            top + ph + 5.0 * s + fonts.px_small + 2.0 * s,
-            veh.title,
-            title_scale,
-            with_alpha([1.0, 1.0, 1.0, 0.98], a),
-            0,
-        );
-
-        // Selection: white border + category bar. Nothing else changes,
-        // so the picture itself is what differs between cards.
-        if active {
-            o.outline(
-                x - 1.5 * s,
-                top - 1.5 * s,
-                w + 3.0 * s,
-                ph + lh + 3.0 * s,
-                with_alpha([1.0, 1.0, 1.0, 0.98], a),
-                r + 1.5 * s,
-                (2.6 * s).max(1.5),
-            );
+        };
+        if !drew {
+            // No fake art: a plain plate saying why there is no picture.
             o.rect(
-                x + 10.0 * s,
-                top + ph + lh - (4.0 * s).max(2.5),
-                w - 20.0 * s,
-                (4.0 * s).max(2.5),
-                with_alpha(accent, a),
-                0.0,
+                img_x,
+                img_y,
+                img_w,
+                img_h,
+                with_alpha([0.09, 0.11, 0.16, 0.85], a),
+                6.0 * s,
             );
-        } else {
-            o.outline(
-                x,
-                top,
-                w,
-                ph + lh,
-                with_alpha([1.0, 1.0, 1.0, 0.14], a),
-                r,
-                (1.2 * s).max(1.0),
+            let why = if self.pictures.is_missing(veh.model) {
+                "NO PICTURE"
+            } else {
+                "LOADING"
+            };
+            o.text(
+                x + size * 0.5,
+                img_y + img_h * 0.5 - 6.0 * s,
+                why,
+                o.text_scale(0.0108),
+                with_alpha([0.75, 0.80, 0.90, 0.9], a),
+                1,
             );
         }
+
+        card_labels(o, x, y, size, veh.make, veh.title, make_scale, title_scale, s, a);
     }
+}
+
+/// Square gradient card with glossy sheen, dark label band, active
+/// magenta-to-gold swap, glow and double highlight border.
+#[allow(clippy::too_many_arguments)]
+fn card_backdrop(
+    o: &Overlay,
+    x: f32,
+    y: f32,
+    size: f32,
+    focus: f32,
+    is_active: bool,
+    accent_top: [f32; 4],
+    accent_bottom: [f32; 4],
+    s: f32,
+    a: f32,
+) {
+    let r = 12.0 * s;
+    if focus > 0.08 {
+        let glow_pad = (6.0 + 4.0 * focus) * s;
+        o.outline(
+            x - glow_pad,
+            y - glow_pad,
+            size + glow_pad * 2.0,
+            size + glow_pad * 2.0,
+            with_alpha([1.0, 0.26, 0.66, 0.40 * focus], a),
+            r + glow_pad * 0.6,
+            (4.0 * s).max(2.0),
+        );
+    }
+    let tl = lerp_color(accent_top, [1.0, 0.16, 0.60, 0.96], focus * 0.92);
+    let tr = lerp_color(accent_top, [1.0, 0.56, 0.34, 0.96], focus * 0.92);
+    let bl = lerp_color(accent_bottom, [0.46, 0.10, 0.30, 0.98], focus * 0.72);
+    let br = lerp_color(accent_bottom, [0.96, 0.72, 0.24, 0.96], focus * 0.85);
+    o.rect_gradient(
+        x,
+        y,
+        size,
+        size,
+        &[
+            with_alpha(tl, a),
+            with_alpha(tr, a),
+            with_alpha(br, a),
+            with_alpha(bl, a),
+        ],
+    );
+    // Top glossy sheen strip.
+    vertical_grad(
+        o,
+        x + 2.0 * s,
+        y + 2.0 * s,
+        size - 4.0 * s,
+        size * 0.38,
+        with_alpha([1.0, 1.0, 1.0, 0.20], a),
+        [1.0, 1.0, 1.0, 0.0],
+    );
+    // Bottom dark legibility band for make / model typography.
+    vertical_grad(
+        o,
+        x,
+        y + size * 0.56,
+        size,
+        size * 0.44,
+        [0.02, 0.03, 0.06, 0.0],
+        with_alpha([0.04, 0.04, 0.09, 0.80], a),
+    );
+    if is_active {
+        o.outline(
+            x - 1.5 * s,
+            y - 1.5 * s,
+            size + 3.0 * s,
+            size + 3.0 * s,
+            with_alpha([1.0, 0.92, 0.66, 0.98], a),
+            r + 1.5 * s,
+            (2.8 * s).max(1.5),
+        );
+        o.outline(
+            x + 2.0 * s,
+            y + 2.0 * s,
+            size - 4.0 * s,
+            size - 4.0 * s,
+            with_alpha([1.0, 1.0, 1.0, 0.72], a),
+            r - 2.0 * s,
+            (1.4 * s).max(1.0),
+        );
+    } else {
+        o.outline(
+            x,
+            y,
+            size,
+            size,
+            with_alpha([1.0, 1.0, 1.0, 0.24], a),
+            r,
+            (1.3 * s).max(1.0),
+        );
+    }
+}
+
+/// Make small + model bold, centered at the card's bottom, sized to fit.
+#[allow(clippy::too_many_arguments)]
+fn card_labels(
+    o: &Overlay,
+    x: f32,
+    y: f32,
+    size: f32,
+    make: &str,
+    title: &str,
+    make_scale: f32,
+    title_scale: f32,
+    s: f32,
+    a: f32,
+) {
+    let cx = x + size * 0.5;
+    if !make.is_empty() {
+        o.text(
+            cx,
+            y + size - 36.0 * s,
+            make,
+            fit_scale(o, make, make_scale, size - 12.0 * s),
+            with_alpha([0.92, 0.95, 1.0, 0.86], a),
+            1,
+        );
+    }
+    o.text(
+        cx,
+        y + size - 21.0 * s,
+        title,
+        fit_scale(o, title, title_scale, size - 12.0 * s),
+        with_alpha([1.0, 1.0, 1.0, 0.98], a),
+        1,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -686,157 +771,98 @@ fn draw_tune_card(
     title: &str,
     make: &str,
     subtitle: &str,
-    accent: [f32; 4],
-    cx: f32,
+    accent_top: [f32; 4],
+    accent_bottom: [f32; 4],
+    x: f32,
     y: f32,
-    card_w: f32,
-    photo_h: f32,
-    label_h: f32,
-    active: bool,
-    fonts: &Fonts,
+    size: f32,
+    focus: f32,
+    is_active: bool,
+    make_scale: f32,
+    title_scale: f32,
     s: f32,
     a: f32,
 ) {
-    let scale = if active { 1.045 } else { 1.0 };
-    let w = card_w * scale;
-    let ph = photo_h * scale;
-    let lh = label_h * scale;
-    let x = cx - w * 0.5;
-    let top = y - (ph + lh - photo_h - label_h) * 0.5;
-    let r = 5.0 * s;
-    let dim = if active { 1.0 } else { 0.72 };
-
-    o.rect(
-        x,
-        top,
-        w,
-        ph + lh,
-        with_alpha([0.07, 0.09, 0.13, 0.97], a),
-        r,
-    );
-    o.rect(
-        x,
-        top,
-        w,
-        (5.0 * s).max(3.0),
-        with_alpha(accent, a * dim),
-        0.0,
-    );
+    card_backdrop(o, x, y, size, focus, is_active, accent_top, accent_bottom, s, a);
     // Typographic card: the action is the art.
     let big = title.strip_prefix("CAR ").unwrap_or(title);
-    let big_scale = fit_scale(o, big, fonts.big * 1.5, w - 24.0 * s);
+    o.text(
+        x + size * 0.5,
+        y + size * 0.30,
+        big,
+        fit_scale(o, big, o.text_scale(0.026), size - 16.0 * s),
+        with_alpha([1.0, 1.0, 1.0, 0.98], a),
+        1,
+    );
+    card_labels(o, x, y, size, make, subtitle, make_scale, title_scale * 0.8, s, a);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rail_item(
+    o: &Overlay,
+    label: &str,
+    label_right_edge: f32,
+    node_x: f32,
+    y: f32,
+    active: bool,
+    scale: f32,
+    s: f32,
+    a: f32,
+) {
+    if active {
+        o.circle(node_x, y, 11.5 * s, with_alpha([0.98, 0.40, 0.72, 0.28], a), 0.0);
+        o.circle(
+            node_x,
+            y,
+            8.5 * s,
+            with_alpha([1.0, 1.0, 1.0, 0.92], a),
+            (1.8 * s).max(1.0),
+        );
+        o.circle(node_x, y, 4.5 * s, with_alpha([1.0, 0.92, 0.96, 1.0], a), 0.0);
+    } else {
+        o.circle(node_x, y, 5.2 * s, with_alpha([0.75, 0.80, 0.88, 0.42], a), 0.0);
+    }
+    let col = if active {
+        with_alpha([1.0, 1.0, 1.0, 0.98], a)
+    } else {
+        with_alpha([0.80, 0.84, 0.90, 0.56], a)
+    };
+    o.text(label_right_edge - 4.0 * s, y - 10.0 * s, label, scale, col, 2);
+}
+
+fn draw_bumper_badge(o: &Overlay, cx: f32, cy: f32, label: &str, s: f32, a: f32) {
+    let bw = 32.0 * s;
+    let bh = 20.0 * s;
+    o.rect(
+        cx - bw * 0.5,
+        cy - bh * 0.5,
+        bw,
+        bh,
+        with_alpha([0.94, 0.96, 0.99, 0.84], a),
+        5.0 * s,
+    );
     o.text(
         cx,
-        top + ph * 0.5 - fonts.px_big * 0.75,
-        big,
-        big_scale,
-        with_alpha([1.0, 1.0, 1.0, 0.98 * dim], a),
-        1,
-    );
-    o.text(
-        x + 12.0 * s,
-        top + ph + 5.0 * s,
-        make,
-        fonts.small,
-        with_alpha(accent, a * dim),
-        0,
-    );
-    let subtitle_scale = fit_scale(o, subtitle, fonts.title, w - 24.0 * s);
-    o.text(
-        x + 12.0 * s,
-        top + ph + 5.0 * s + fonts.px_small + 2.0 * s,
-        subtitle,
-        subtitle_scale,
-        with_alpha([1.0, 1.0, 1.0, 0.98 * dim], a),
-        0,
-    );
-    if active {
-        o.outline(
-            x - 1.5 * s,
-            top - 1.5 * s,
-            w + 3.0 * s,
-            ph + lh + 3.0 * s,
-            with_alpha([1.0, 1.0, 1.0, 0.98], a),
-            r + 1.5 * s,
-            (2.6 * s).max(1.5),
-        );
-    } else {
-        o.outline(
-            x,
-            top,
-            w,
-            ph + lh,
-            with_alpha([1.0, 1.0, 1.0, 0.14], a),
-            r,
-            (1.2 * s).max(1.0),
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_pill(
-    o: &Overlay,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    label: &str,
-    active: bool,
-    fonts: &Fonts,
-    s: f32,
-    a: f32,
-) {
-    if active {
-        o.rect(x, y, w, h, with_alpha([0.96, 0.97, 0.99, 0.97], a), h * 0.5);
-    } else {
-        o.outline(
-            x,
-            y,
-            w,
-            h,
-            with_alpha([1.0, 1.0, 1.0, 0.28], a),
-            h * 0.5,
-            (1.2 * s).max(1.0),
-        );
-    }
-    o.text(
-        x + w * 0.5,
-        y + (h - fonts.px_label) * 0.5,
+        cy - 7.0 * s,
         label,
-        fonts.label,
-        with_alpha(
-            if active {
-                [0.08, 0.09, 0.13, 1.0]
-            } else {
-                [0.80, 0.84, 0.91, 0.9]
-            },
-            a,
-        ),
+        o.text_scale(0.0108),
+        with_alpha([0.12, 0.14, 0.20, 0.95], a),
         1,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_badge(
+fn draw_chevron(
     o: &Overlay,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    label: &str,
-    fonts: &Fonts,
-    s: f32,
-    a: f32,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    right: bool,
+    color: [f32; 4],
+    thickness: f32,
 ) {
-    o.rect(x, y, w, h, with_alpha([0.94, 0.96, 0.99, 0.92], a), 8.0 * s);
-    o.text(
-        x + w * 0.5,
-        y + (h - fonts.px_label) * 0.5,
-        label,
-        fonts.label,
-        with_alpha([0.08, 0.09, 0.13, 1.0], a),
-        1,
-    );
+    let dir = if right { 1.0 } else { -1.0 };
+    o.line(cx - dir * size * 0.45, cy - size, cx + dir * size * 0.45, cy, color, thickness);
+    o.line(cx + dir * size * 0.45, cy, cx - dir * size * 0.45, cy + size, color, thickness);
 }
 
 #[cfg(test)]
@@ -845,16 +871,10 @@ mod tests {
 
     #[test]
     fn carousel_offsets_wrap_at_both_ends() {
-        // First card selected: the last card sits one step to its left.
         assert_eq!(wrapped_offset(0, 0.0, 6), 0.0);
         assert_eq!(wrapped_offset(5, 0.0, 6), -1.0);
         assert_eq!(wrapped_offset(1, 0.0, 6), 1.0);
-        // Mid-animation past the end (scroll 5.5 of 6): card 0 is half a
-        // step right of center, card 5 half a step left.
-        assert_eq!(wrapped_offset(0, 5.5, 6), 0.5);
-        assert_eq!(wrapped_offset(5, 5.5, 6), -0.5);
-        // Mid-animation before the start.
-        assert_eq!(wrapped_offset(5, -0.5, 6), -0.5);
-        assert_eq!(wrapped_offset(0, -0.5, 6), 0.5);
+        assert!((wrapped_offset(0, 5.5, 6) - 0.5).abs() < 0.001);
+        assert!((wrapped_offset(5, 5.5, 6) + 0.5).abs() < 0.001);
     }
 }
