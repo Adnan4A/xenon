@@ -59,6 +59,28 @@ fn wrapped_offset(i: usize, scroll: f32, len: usize) -> f32 {
     (i as f32 - scroll + len * 0.5).rem_euclid(len) - len * 0.5
 }
 
+/// Font scale for `px` pixels at ribbon scale `s`.
+fn ts(o: &Overlay, px: f32, s: f32) -> f32 {
+    o.text_scale(px * s / o.height)
+}
+
+/// Card colors rotate per vehicle, like the goal design — red, blue,
+/// brown, teal, green, grey — instead of one flat category color. The
+/// active card still swaps to magenta-to-gold via focus.
+fn card_palette(i: usize) -> ([f32; 4], [f32; 4]) {
+    const PALETTE: [([f32; 4], [f32; 4]); 8] = [
+        ([0.72, 0.14, 0.20, 0.94], [0.20, 0.04, 0.08, 0.97]),
+        ([0.10, 0.28, 0.66, 0.94], [0.04, 0.08, 0.24, 0.97]),
+        ([0.42, 0.26, 0.14, 0.94], [0.14, 0.08, 0.04, 0.97]),
+        ([0.08, 0.44, 0.50, 0.94], [0.03, 0.14, 0.18, 0.97]),
+        ([0.34, 0.52, 0.12, 0.94], [0.10, 0.16, 0.04, 0.97]),
+        ([0.30, 0.32, 0.38, 0.94], [0.10, 0.11, 0.14, 0.97]),
+        ([0.48, 0.16, 0.58, 0.94], [0.14, 0.05, 0.20, 0.97]),
+        ([0.76, 0.42, 0.10, 0.94], [0.22, 0.11, 0.03, 0.97]),
+    ];
+    PALETTE[i % PALETTE.len()]
+}
+
 /// Shrink `scale` until `text` fits `max_w`, instead of truncating it.
 fn fit_scale(o: &Overlay, text: &str, scale: f32, max_w: f32) -> f32 {
     let (w, _) = o.measure(text, scale);
@@ -175,14 +197,17 @@ impl Renderer {
         self.pictures.poll();
 
         let (w, h) = (o.width, o.height);
-        // Responsive sizing anchored to 1080p proportions.
-        let s = (h / 1080.0).clamp(0.55, 2.5);
+        // Sized off the screen width (the handheld is the reference
+        // display), capped so the ribbon never eats the screen height.
+        // Height-based scaling made the cards and text tiny inside a
+        // big empty band on a wide, short screen.
+        let s = (w / 1280.0).min(h / 800.0 * 1.15).clamp(0.75, 1.7);
         // The ribbon runs the full width of the screen, left to right,
         // anchored to the top — never centered, never a floating panel.
         let strip_x = 0.0;
         let strip_w = w;
-        let strip_h = 332.0 * s;
-        let strip_y = 60.0 * s - (1.0 - a) * 24.0 * s;
+        let strip_h = 280.0 * s;
+        let strip_y = 46.0 * s - (1.0 - a) * 24.0 * s;
         let fade_w = strip_w * 0.10;
 
         if !LOGO_LOADED.load(Ordering::Acquire)
@@ -192,8 +217,8 @@ impl Renderer {
         }
 
         // 1. Frosted fading horizontal glass ribbon.
-        let glass_core = with_alpha([0.46, 0.50, 0.56, 0.72], a);
-        let glass_edge = [0.46, 0.50, 0.56, 0.0];
+        let glass_core = with_alpha([0.30, 0.34, 0.40, 0.84], a);
+        let glass_edge = [0.30, 0.34, 0.40, 0.0];
         horizontal_grad(o, strip_x, strip_y, fade_w, strip_h, glass_edge, glass_core);
         o.rect(
             strip_x + fade_w,
@@ -214,7 +239,7 @@ impl Renderer {
         );
 
         // Subtle cool-dark depth tint inside the glass for high contrast.
-        let tint_core = with_alpha([0.08, 0.10, 0.15, 0.42], a);
+        let tint_core = with_alpha([0.05, 0.07, 0.11, 0.52], a);
         let tint_edge = [0.08, 0.10, 0.15, 0.0];
         horizontal_grad(o, strip_x, strip_y, fade_w, strip_h, tint_edge, tint_core);
         o.rect(
@@ -256,7 +281,7 @@ impl Renderer {
         horizontal_grad(o, strip_x + strip_w - fade_w, by, fade_w, line_h, hair, hair_edge);
 
         // 2. Vice-italic XENON neon wordmark above the strip, at the top.
-        let logo_h = 64.0 * s;
+        let logo_h = 52.0 * s;
         let logo_w = logo_h * 4.0;
         if LOGO_LOADED.load(Ordering::Acquire) {
             let _ = o.image_draw_memory(
@@ -271,10 +296,10 @@ impl Renderer {
         }
 
         // 3. Left two-mode rail: VEHICLE | TUNE (no radio, no on demand).
-        let rail_x = strip_x + strip_w * 0.125;
-        let rail_mid_y = strip_y + strip_h * 0.36;
-        let rail_gap = 48.0 * s;
-        let node_x = rail_x + 16.0 * s;
+        let rail_x = strip_x + strip_w * 0.105;
+        let rail_mid_y = strip_y + 100.0 * s;
+        let rail_gap = 54.0 * s;
+        let node_x = rail_x + 18.0 * s;
         let veh_y = rail_mid_y - rail_gap * 0.5;
         let tune_y = rail_mid_y + rail_gap * 0.5;
         o.line(
@@ -285,7 +310,7 @@ impl Renderer {
             with_alpha([0.85, 0.90, 0.96, 0.38], a),
             (2.0 * s).max(1.0),
         );
-        let rail_scale = o.text_scale(0.0175);
+        let rail_scale = ts(o, 20.0, s);
         draw_rail_item(
             o,
             "VEHICLE",
@@ -310,14 +335,14 @@ impl Renderer {
         );
 
         // 4. Carousel region (clipped smoothly between chevrons).
-        let car_x = node_x + 56.0 * s;
-        let right_hint_w = 215.0 * s;
+        let car_x = node_x + 48.0 * s;
+        let right_hint_w = 196.0 * s;
         let car_w = (strip_x + strip_w - right_hint_w - car_x).max(280.0 * s);
         let car_center_x = car_x + car_w * 0.5;
-        let card_center_y = strip_y + strip_h * 0.39;
-        let card_base = 122.0 * s;
-        let card_active = 148.0 * s;
-        let card_pitch = 140.0 * s;
+        let card_center_y = strip_y + 100.0 * s;
+        let card_base = 148.0 * s;
+        let card_active = 174.0 * s;
+        let card_pitch = 164.0 * s;
 
         let chev_col = with_alpha([0.92, 0.95, 1.0, 0.52], a);
         draw_chevron(
@@ -339,10 +364,10 @@ impl Renderer {
             (2.2 * s).max(1.2),
         );
 
-        let label_make_scale = o.text_scale(0.0095);
-        let label_title_scale = o.text_scale(0.0135);
-        let active_make_scale = o.text_scale(0.0110);
-        let active_title_scale = o.text_scale(0.0155);
+        let label_make_scale = ts(o, 13.0, s);
+        let label_title_scale = ts(o, 18.0, s);
+        let active_make_scale = ts(o, 15.0, s);
+        let active_title_scale = ts(o, 21.0, s);
         // Category switch: the row slides in from the direction pressed.
         let slide = (1.0 - state.category_anim()) * 26.0 * s * state.category_dir() as f32;
         let row_alpha = a * (0.35 + 0.65 * state.category_anim());
@@ -376,22 +401,23 @@ impl Renderer {
                 for (i, veh) in cat.vehicles.iter().enumerate() {
                     let offset = wrapped_offset(i, scroll, len);
                     let dist = offset.abs();
-                    if dist > 4.2 {
+                    if dist > 3.0 {
                         continue;
                     }
                     let focus = (1.0 - dist.min(1.0)).powf(1.6);
                     let size = lerp(card_base, card_active, focus);
                     let cx = car_center_x + offset * card_pitch + slide;
-                    let edge_fade = (1.0 - ((dist - 2.6).max(0.0) / 1.5)).clamp(0.0, 1.0);
+                    let edge_fade = (1.0 - ((dist - 2.0).max(0.0) / 1.0)).clamp(0.0, 1.0);
                     let card_a = row_alpha * edge_fade;
                     if card_a <= 0.01 {
                         continue;
                     }
+                    let (accent_top, accent_bottom) = card_palette(i);
                     self.draw_vehicle_card(
                         o,
                         veh,
-                        cat.accent_top,
-                        cat.accent_bottom,
+                        accent_top,
+                        accent_bottom,
                         cx - size * 0.5,
                         card_center_y - size * 0.5,
                         size,
@@ -460,7 +486,7 @@ impl Renderer {
             hint_x,
             card_center_y - 7.5 * s,
             "X",
-            o.text_scale(0.012),
+            ts(o, 15.0, s),
             with_alpha([0.12, 0.14, 0.20, 0.95], a),
             1,
         );
@@ -468,13 +494,13 @@ impl Renderer {
             hint_x + btn_r + 10.0 * s,
             card_center_y - 9.0 * s,
             action_label,
-            o.text_scale(0.0145),
-            with_alpha([0.96, 0.97, 1.0, 0.85], a),
+            ts(o, 17.0, s),
+            with_alpha([0.96, 0.97, 1.0, 0.92], a),
             0,
         );
 
         // 6. L1 / R1 category scrubber bar (VEHICLE mode only).
-        let bar_y = card_center_y + card_active * 0.5 + 24.0 * s;
+        let bar_y = card_center_y + card_active * 0.5 + 14.0 * s;
         if state.mode() == Mode::Vehicle {
             let track_w = (car_w * 0.44).clamp(240.0 * s, 460.0 * s);
             let track_x = car_center_x - track_w * 0.5;
@@ -510,7 +536,7 @@ impl Renderer {
         }
 
         // 7. Centered readout: name, category, position.
-        let title_y = bar_y + 22.0 * s;
+        let title_y = bar_y + 14.0 * s;
         let (big_title, sub1, sub2) = match state.mode() {
             Mode::Vehicle => {
                 let v = state.active_vehicle();
@@ -538,16 +564,16 @@ impl Renderer {
             car_center_x,
             title_y,
             &big_title,
-            fit_scale(o, &big_title, o.text_scale(0.0235), car_w),
+            fit_scale(o, &big_title, ts(o, 26.0, s), car_w),
             with_alpha([1.0, 1.0, 1.0, 0.98], a),
             1,
         );
         o.text(
             car_center_x,
-            title_y + 30.0 * s,
+            title_y + 28.0 * s,
             &sub1,
-            o.text_scale(0.0145),
-            with_alpha([0.92, 0.95, 0.99, 0.88], a),
+            ts(o, 15.0, s),
+            with_alpha([0.92, 0.95, 0.99, 0.92], a),
             1,
         );
         let (sub2_text, sub2_col) = match state.status_text() {
@@ -556,9 +582,9 @@ impl Renderer {
         };
         o.text(
             car_center_x,
-            title_y + 52.0 * s,
+            title_y + 46.0 * s,
             sub2_text,
-            o.text_scale(0.0128),
+            ts(o, 13.0, s),
             with_alpha(sub2_col, a),
             1,
         );
@@ -585,11 +611,11 @@ impl Renderer {
 
         // The vehicle's own picture from the game files, inset at the
         // top of the card (512x256 studio picture, 2:1).
-        let img_pad = size * 0.07;
+        let img_pad = size * 0.04;
         let img_w = size - img_pad * 2.0;
         let img_h = img_w * 0.5;
         let img_x = x + img_pad;
-        let img_y = y + size * 0.09;
+        let img_y = y + size * 0.06;
         let canvas = self.picture_canvas(o, veh.model);
         let drew = match canvas {
             Some(id) => o.canvas_draw(id, img_x, img_y, img_w, img_h, [1.0, 1.0, 1.0, a]),
@@ -624,7 +650,7 @@ impl Renderer {
                 x + size * 0.5,
                 img_y + img_h * 0.5 - 6.0 * s,
                 why,
-                o.text_scale(0.0108),
+                ts(o, 14.0, s),
                 with_alpha([0.75, 0.80, 0.90, 0.9], a),
                 1,
             );
@@ -748,7 +774,7 @@ fn card_labels(
     if !make.is_empty() {
         o.text(
             cx,
-            y + size - 36.0 * s,
+            y + size - 42.0 * s,
             make,
             fit_scale(o, make, make_scale, size - 12.0 * s),
             with_alpha([0.92, 0.95, 1.0, 0.86], a),
@@ -757,7 +783,7 @@ fn card_labels(
     }
     o.text(
         cx,
-        y + size - 21.0 * s,
+        y + size - 23.0 * s,
         title,
         fit_scale(o, title, title_scale, size - 12.0 * s),
         with_alpha([1.0, 1.0, 1.0, 0.98], a),
@@ -790,7 +816,7 @@ fn draw_tune_card(
         x + size * 0.5,
         y + size * 0.30,
         big,
-        fit_scale(o, big, o.text_scale(0.026), size - 16.0 * s),
+        fit_scale(o, big, ts(o, 34.0, s), size - 16.0 * s),
         with_alpha([1.0, 1.0, 1.0, 0.98], a),
         1,
     );
@@ -845,7 +871,7 @@ fn draw_bumper_badge(o: &Overlay, cx: f32, cy: f32, label: &str, s: f32, a: f32)
         cx,
         cy - 7.0 * s,
         label,
-        o.text_scale(0.0108),
+        ts(o, 14.0, s),
         with_alpha([0.12, 0.14, 0.20, 0.95], a),
         1,
     );

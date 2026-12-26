@@ -1,5 +1,5 @@
 name = "Xenon"
-version = "0.3.0"
+version = "0.3.1"
 author = "Adnan4A"
 description = "Standalone frosted carousel vehicle spawner at the top of the screen: every vehicle in the game with its own game picture, plus quick Car Repair and Car Wash. No VISE required."
 library = "libxenon.so"
