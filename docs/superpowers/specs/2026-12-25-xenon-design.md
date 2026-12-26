@@ -1,5 +1,14 @@
 # Xenon — Design Spec
 
+> **Update (2026-12-26, v0.2.0):** the centered frosted ribbon, gradient
+> cards, and drawn silhouettes below were replaced after in-game review.
+> The menu is now a panel anchored to the top of the screen with labeled
+> category tabs, and cards show each vehicle's own picture decoded at
+> runtime from the player's `data/ttdb/ui/ttdb_ui.ttpf`
+> (`GRID_SML_L_VEH_<MODEL>`, via bcpack-rs) — no pictures shipped, no
+> placeholder art. The catalog is 59 vehicles. The rest of this spec is
+> the original design record; the README describes the current UI.
+
 **Date:** 2026-12-25
 **Name:** Xenon (`xenon`, library `libxenon.so`)
 **Platform:** Native Linux PengVIn mod (Rust `cdylib`, ABI `1.6`, zero external runtime dependencies — **no VISE**)

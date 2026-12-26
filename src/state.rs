@@ -1,6 +1,8 @@
 //! Pure UI and carousel navigation state machine (no host dependencies).
 
-use crate::catalog::{CATEGORIES, CategoryDef, HighEndVehicle, Mode, TUNE_CARDS, TuneAction, TuneCard};
+use crate::catalog::{
+    CATEGORIES, CategoryDef, HighEndVehicle, Mode, TUNE_CARDS, TuneAction, TuneCard,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PendingCommand {
@@ -19,6 +21,15 @@ pub struct UiState {
     vehicle_index: usize,
     tune_index: usize,
     scroll_pos: f32,
+    /// Where the carousel is heading. Unbounded: stepping past the last
+    /// card keeps going (5 -> 6 shows card 0) instead of rewinding
+    /// through every card, and `scroll_pos` is normalized back to the
+    /// selected index once it settles.
+    scroll_target: f32,
+    /// 0..1 slide/fade of the card row after a category switch, and the
+    /// direction it came from, so switching categories is visible.
+    category_anim: f32,
+    category_dir: i32,
     open_anim: f32,
     status: Option<(String, f64)>,
 }
@@ -38,6 +49,9 @@ impl UiState {
             vehicle_index: 0,
             tune_index: 0,
             scroll_pos: 0.0,
+            scroll_target: 0.0,
+            category_anim: 1.0,
+            category_dir: 1,
             open_anim: 0.0,
             status: None,
         }
@@ -63,6 +77,7 @@ impl UiState {
         if self.mode != mode {
             self.mode = mode;
             self.scroll_pos = self.selected_index() as f32;
+            self.scroll_target = self.scroll_pos;
         }
     }
 
@@ -74,7 +89,6 @@ impl UiState {
         self.set_mode(next);
     }
 
-    #[cfg(test)]
     pub fn category_index(&self) -> usize {
         self.category_index
     }
@@ -117,6 +131,7 @@ impl UiState {
             Mode::Vehicle => self.vehicle_index = next,
             Mode::Tune => self.tune_index = next,
         }
+        self.scroll_target += delta as f32;
     }
 
     pub fn step_category(&mut self, delta: i32) {
@@ -127,13 +142,9 @@ impl UiState {
         self.category_index = (self.category_index as i32 + delta).rem_euclid(len) as usize;
         self.vehicle_index = 0;
         self.scroll_pos = 0.0;
-    }
-
-    pub fn category_progress(&self) -> f32 {
-        if CATEGORIES.len() <= 1 {
-            return 0.0;
-        }
-        self.category_index as f32 / (CATEGORIES.len() - 1) as f32
+        self.scroll_target = 0.0;
+        self.category_anim = 0.0;
+        self.category_dir = if delta < 0 { -1 } else { 1 };
     }
 
     pub fn activate(&self) -> PendingCommand {
@@ -162,6 +173,14 @@ impl UiState {
         self.scroll_pos
     }
 
+    pub fn category_anim(&self) -> f32 {
+        self.category_anim
+    }
+
+    pub fn category_dir(&self) -> i32 {
+        self.category_dir
+    }
+
     pub fn open_anim(&self) -> f32 {
         self.open_anim
     }
@@ -175,11 +194,17 @@ impl UiState {
             self.open_anim = target_open;
         }
 
-        let target_scroll = self.selected_index() as f32;
         let scroll_rate = (dt * 14.0) as f32;
-        self.scroll_pos += (target_scroll - self.scroll_pos) * scroll_rate.min(1.0);
-        if (self.scroll_pos - target_scroll).abs() < 0.002 {
-            self.scroll_pos = target_scroll;
+        self.scroll_pos += (self.scroll_target - self.scroll_pos) * scroll_rate.min(1.0);
+        if (self.scroll_pos - self.scroll_target).abs() < 0.002 {
+            // Settled: fold the unbounded target back to the index so it
+            // never drifts (wrap offsets render the same either way).
+            self.scroll_pos = self.selected_index() as f32;
+            self.scroll_target = self.scroll_pos;
+        }
+
+        if self.category_anim < 1.0 {
+            self.category_anim = (self.category_anim + (dt * 7.0) as f32).min(1.0);
         }
 
         if let Some((_, rem)) = self.status.as_mut() {
@@ -224,7 +249,7 @@ mod tests {
             s.step_card(2);
             s.step_category(1);
             assert!(s.selected_index() < s.active_category().vehicles.len());
-            assert!(s.category_progress() >= 0.0 && s.category_progress() <= 1.0);
+            assert!(s.category_index() < crate::catalog::CATEGORIES.len());
         }
     }
 
@@ -242,6 +267,48 @@ mod tests {
         let cat = s.category_index();
         s.step_category(1);
         assert_eq!(s.category_index(), cat);
+    }
+
+    #[test]
+    fn wrap_scroll_keeps_going_instead_of_rewinding() {
+        let mut s = UiState::new();
+        s.toggle();
+        // Step left from the first card: selection wraps to the last, and
+        // the carousel heads to -1 (one step left), not across every card.
+        s.step_card(-1);
+        for _ in 0..3 {
+            s.advance(0.016);
+        }
+        assert!(s.scroll_pos() < 0.0, "scroll {} rewound", s.scroll_pos());
+        for _ in 0..60 {
+            s.advance(0.05);
+        }
+        assert_eq!(s.selected_index(), s.active_category().vehicles.len() - 1);
+        assert!((s.scroll_pos() - s.selected_index() as f32).abs() < 0.01);
+        // And right again across the seam.
+        s.step_card(1);
+        for _ in 0..3 {
+            s.advance(0.016);
+        }
+        assert!(
+            s.scroll_pos() > s.selected_index() as f32,
+            "scroll {} rewound",
+            s.scroll_pos()
+        );
+    }
+
+    #[test]
+    fn category_switch_restarts_the_row_animation() {
+        let mut s = UiState::new();
+        s.step_category(1);
+        assert_eq!(s.category_anim(), 0.0);
+        assert_eq!(s.category_dir(), 1);
+        s.step_category(-1);
+        assert_eq!(s.category_dir(), -1);
+        for _ in 0..30 {
+            s.advance(0.05);
+        }
+        assert_eq!(s.category_anim(), 1.0);
     }
 
     #[test]

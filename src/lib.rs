@@ -2,6 +2,7 @@
 
 mod catalog;
 mod game;
+mod pictures;
 mod render;
 mod state;
 
@@ -11,8 +12,8 @@ use std::sync::Mutex;
 use pengvin_mod::actions::{ActionId, KeyChord, PadChord};
 use pengvin_mod::input::{
     PAD_A, PAD_ALL_BUTTONS, PAD_B, PAD_DPAD_DOWN, PAD_DPAD_LEFT, PAD_DPAD_RIGHT, PAD_DPAD_UP,
-    PAD_LEFT_SHOULDER, PAD_RIGHT_SHOULDER, PAD_X, Pad, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT,
-    VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, VK_E, VK_Q, VK_F7,
+    PAD_LEFT_SHOULDER, PAD_RIGHT_SHOULDER, PAD_X, Pad, VK_BACK, VK_DOWN, VK_E, VK_ESCAPE, VK_F7,
+    VK_LEFT, VK_Q, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 use pengvin_mod::overlay::Overlay;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
@@ -47,6 +48,7 @@ pub struct XenonMod {
     game: Mutex<GameBridge>,
     renderer: Mutex<Renderer>,
     toggle_action: Mutex<Option<ActionId>>,
+    logged_picture_status: Mutex<Option<String>>,
 }
 
 unsafe extern "C" fn on_toggle_action(user: usize, _id: ActionId) {
@@ -64,13 +66,17 @@ impl NativeMod for XenonMod {
 
     fn init(host: Host) -> Result<Self, String> {
         let data_dir = host.data_dir().to_string();
-        host.log(LogLevel::Info, "Xenon 0.1.0 initialized (standalone, no VISE)");
+        host.log(
+            LogLevel::Info,
+            "Xenon 0.2.0 initialized (standalone, no VISE)",
+        );
         Ok(Self {
             host,
             shared: Mutex::new(SharedState::new()),
             game: Mutex::new(GameBridge::new(host)),
-            renderer: Mutex::new(Renderer::new(data_dir)),
+            renderer: Mutex::new(Renderer::new(host.title_dir().to_string(), data_dir)),
             toggle_action: Mutex::new(None),
+            logged_picture_status: Mutex::new(None),
         })
     }
 
@@ -94,7 +100,8 @@ impl NativeMod for XenonMod {
                 if s.stick_cooldown > 0.0 {
                     s.stick_cooldown = (s.stick_cooldown - dt as f32).max(0.0);
                 }
-                let animating = s.ui.is_open() || s.ui.open_anim() > 0.0 || s.ui.status_text().is_some();
+                let animating =
+                    s.ui.is_open() || s.ui.open_anim() > 0.0 || s.ui.status_text().is_some();
                 if animating {
                     s.ui.advance(dt);
                 }
@@ -152,6 +159,13 @@ impl NativeMod for XenonMod {
         };
         if let Ok(mut renderer) = self.renderer.lock() {
             renderer.draw(surface, &shared.ui);
+            if let Some(status) = renderer.picture_status()
+                && let Ok(mut logged) = self.logged_picture_status.lock()
+                && logged.as_deref() != Some(status.as_str())
+            {
+                self.host.log(LogLevel::Info, &format!("Xenon: {status}"));
+                *logged = Some(status);
+            }
         }
     }
 
@@ -262,6 +276,9 @@ impl NativeMod for XenonMod {
     fn shutdown(&self) {
         if let Ok(mut g) = self.game.lock() {
             g.shutdown();
+        }
+        if let Ok(mut renderer) = self.renderer.lock() {
+            renderer.shutdown();
         }
     }
 }
