@@ -5,6 +5,7 @@ mod game;
 mod pictures;
 mod render;
 mod state;
+mod thrusters;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -48,6 +49,7 @@ pub struct XenonMod {
     game: Mutex<GameBridge>,
     renderer: Mutex<Renderer>,
     toggle_action: Mutex<Option<ActionId>>,
+    thrust_action: Mutex<Option<ActionId>>,
     logged_picture_status: Mutex<Option<String>>,
 }
 
@@ -57,6 +59,11 @@ unsafe extern "C" fn on_toggle_action(user: usize, _id: ActionId) {
     if let Ok(mut s) = m.shared.lock() {
         s.ui.toggle();
     }
+}
+
+unsafe extern "C" fn on_thrusters_action(_user: usize, _id: ActionId) {
+    // Held state is polled every tick; the trigger only needs to exist for the
+    // host-managed rebindable action and its `consume` behavior.
 }
 
 impl NativeMod for XenonMod {
@@ -76,6 +83,7 @@ impl NativeMod for XenonMod {
             game: Mutex::new(GameBridge::new(host)),
             renderer: Mutex::new(Renderer::new(host.title_dir().to_string(), data_dir)),
             toggle_action: Mutex::new(None),
+            thrust_action: Mutex::new(None),
             logged_picture_status: Mutex::new(None),
         })
     }
@@ -90,6 +98,22 @@ impl NativeMod for XenonMod {
             .on_trigger(on_toggle_action, self as *const Self as usize);
         if let Ok(mut slot) = self.toggle_action.lock() {
             *slot = id;
+        }
+        let thrust_id = host
+            .actions()
+            .action("xenon.thrusters", "Hold Xenon thrusters")
+            .description(
+                "Hold while driving a road vehicle with thrusters armed to fire underbody rocket lift (fire alone lifts; W adds forward thrust, S descends, A/D steers).",
+            )
+            .default_key(KeyChord::key(VK_E))
+            .default_pad(PadChord::new(PAD_RIGHT_SHOULDER))
+            // Do not consume E globally: while the ribbon is open, Xenon's own
+            // key listener needs it for category stepping. The bound key is
+            // blocked from the title while thrusters are armed instead.
+            .consume(false)
+            .on_trigger(on_thrusters_action, self as *const Self as usize);
+        if let Ok(mut slot) = self.thrust_action.lock() {
+            *slot = thrust_id;
         }
         Ok(())
     }
@@ -110,36 +134,56 @@ impl NativeMod for XenonMod {
             Err(_) => return,
         };
 
-        // Fast path when closed and idle.
-        if !is_open && !has_anim && pending_cmd.is_none() {
-            let need_spawn_tick = self
+        let thrusters_armed = self
+            .game
+            .lock()
+            .map(|g| g.thrusters_armed())
+            .unwrap_or(false);
+        if thrusters_armed {
+            self.block_thrust_key();
+        }
+
+        // Fast path when closed, idle, and no spawn/thruster work is pending.
+        if !is_open && !has_anim && pending_cmd.is_none() && !thrusters_armed {
+            let need_tick = self
                 .game
                 .lock()
                 .map(|g| g.has_pending_spawn())
                 .unwrap_or(false);
-            if !need_spawn_tick {
+            if !need_tick {
                 return;
             }
         }
 
-        if let Some(cmd) = pending_cmd {
-            let status_msg = if let Ok(mut game) = self.game.lock() {
-                match cmd {
-                    PendingCommand::Spawn { key, name, .. } => game.request_spawn(key, name),
-                    PendingCommand::Tune(action) => game.apply_tune(action),
-                }
-            } else {
-                "Internal lock error".to_string()
-            };
-            self.set_status(status_msg, 2.8);
+        let fire_binding = self.thrust_binding();
+        let fire_requested = !is_open && self.thrust_held();
+
+        let mut command_update = None;
+        let mut spawn_update = None;
+        let mut thrust_update = None;
+        if let Ok(mut game) = self.game.lock() {
+            if let Some(cmd) = pending_cmd {
+                command_update = Some(match cmd {
+                    PendingCommand::Spawn {
+                        key, name, preset, ..
+                    } => game.request_spawn(key, name, preset),
+                    PendingCommand::Tune(action) => game.apply_tune(action, &fire_binding),
+                });
+            }
+            spawn_update = game.tick_spawn(dt, player_ready);
+            thrust_update = game.tick_thrusters(dt, fire_requested, player_ready);
+        } else if pending_cmd.is_some() {
+            command_update = Some("Internal lock error".to_string());
         }
 
-        let spawn_update = self
-            .game
-            .lock()
-            .ok()
-            .and_then(|mut g| g.tick_spawn(dt, player_ready));
+        if let Some(msg) = command_update {
+            self.set_status(msg, 2.8);
+        }
         if let Some(msg) = spawn_update {
+            self.host.toast(&msg, 2200);
+            self.set_status(msg, 3.0);
+        }
+        if let Some(msg) = thrust_update {
             self.host.toast(&msg, 2200);
             self.set_status(msg, 3.0);
         }
@@ -154,11 +198,17 @@ impl NativeMod for XenonMod {
         if !open_or_fading {
             return;
         }
+        let thrust_armed = self
+            .game
+            .lock()
+            .map(|g| g.thrusters_armed())
+            .unwrap_or(false);
+        let thrust_binding = self.thrust_binding();
         let Ok(shared) = self.shared.lock() else {
             return;
         };
         if let Ok(mut renderer) = self.renderer.lock() {
-            renderer.draw(surface, &shared.ui);
+            renderer.draw(surface, &shared.ui, thrust_armed, &thrust_binding);
             if let Some(status) = renderer.picture_status()
                 && let Ok(mut logged) = self.logged_picture_status.lock()
                 && logged.as_deref() != Some(status.as_str())
@@ -212,15 +262,25 @@ impl NativeMod for XenonMod {
         if !connected {
             return 0;
         }
+        let thrust_mask = if self
+            .game
+            .lock()
+            .map(|g| g.thrusters_armed())
+            .unwrap_or(false)
+        {
+            self.thrust_pad_mask()
+        } else {
+            0
+        };
         let Ok(mut s) = self.shared.lock() else {
-            return 0;
+            return thrust_mask;
         };
         let buttons = pad.buttons;
         let pressed = buttons & !s.prev_pad_buttons;
         s.prev_pad_buttons = buttons;
 
         if !s.ui.is_open() {
-            return 0;
+            return thrust_mask;
         }
 
         // Ignore the toggle combo chord if still held down.
@@ -288,6 +348,53 @@ impl XenonMod {
         if let Ok(mut s) = self.shared.lock() {
             s.ui.set_status(msg, secs);
         }
+    }
+
+    fn thrust_action_id(&self) -> Option<ActionId> {
+        self.thrust_action.lock().ok().and_then(|slot| *slot)
+    }
+
+    fn thrust_held(&self) -> bool {
+        match self.thrust_action_id() {
+            Some(id) => self.host.actions_ext().is_down(id),
+            None => false,
+        }
+    }
+
+    /// Keeps the bound fire key from reaching the title while thrusters are
+    /// armed, without consuming it from `on_key` (the ribbon still uses E).
+    fn block_thrust_key(&self) {
+        let Some(id) = self.thrust_action_id() else {
+            return;
+        };
+        if let Some((key, _)) = self.host.actions_ext().get_binding(id)
+            && key.is_bound()
+        {
+            self.host.input_ext().block_key(key.vk);
+        }
+    }
+
+    /// Pad buttons bound to firing; masked from the title while armed.
+    fn thrust_pad_mask(&self) -> u32 {
+        let Some(id) = self.thrust_action_id() else {
+            return 0;
+        };
+        self.host
+            .actions_ext()
+            .get_binding(id)
+            .map_or(0, |(_, pad)| pad.buttons)
+    }
+
+    fn thrust_binding(&self) -> String {
+        if let Some(id) = self.thrust_action_id()
+            && let Some(text) = self.host.actions_ext().format_binding(id)
+        {
+            let text = text.trim();
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+        "E".to_string()
     }
 }
 

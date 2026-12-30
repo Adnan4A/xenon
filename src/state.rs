@@ -10,6 +10,7 @@ pub enum PendingCommand {
         model: &'static str,
         name: String,
         key: u64,
+        preset: u32,
     },
     Tune(TuneAction),
 }
@@ -163,6 +164,7 @@ impl UiState {
                     model: v.model,
                     name: v.full_name(),
                     key: v.key,
+                    preset: v.preset,
                 }
             }
             Mode::Tune => PendingCommand::Tune(self.active_tune().action),
@@ -267,10 +269,14 @@ mod tests {
         assert_eq!(s.mode(), Mode::Vehicle);
         s.toggle_mode();
         assert_eq!(s.mode(), Mode::Tune);
-        assert_eq!(s.active_len(), 2);
+        assert_eq!(s.active_len(), 3);
         assert_eq!(s.activate(), PendingCommand::Tune(TuneAction::Repair));
         s.step_card(1);
         assert_eq!(s.activate(), PendingCommand::Tune(TuneAction::Wash));
+        s.step_card(1);
+        assert_eq!(s.activate(), PendingCommand::Tune(TuneAction::Thrusters));
+        s.step_card(1);
+        assert_eq!(s.activate(), PendingCommand::Tune(TuneAction::Repair));
         // step_category is a no-op in Tune mode
         let cat = s.category_index();
         s.step_category(1);

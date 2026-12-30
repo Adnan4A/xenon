@@ -1,13 +1,15 @@
 //! Frosted horizontal carousel ribbon renderer — the original Xenon GUI,
 //! anchored to the top of the screen, full width left to right.
 //!
-//! Left rail: VEHICLE / TUNE. Center: square gradient cards in a
-//! horizontal carousel, each showing the vehicle's own picture from the
-//! game files (see `pictures.rs`) over its make/model label; the active
-//! card swaps to the Vice magenta-to-gold gradient with a double
-//! highlight border. Right: (X) SPAWN VEHICLE / APPLY. Below the cards
-//! the L1/R1 category scrubber, then the centered readout: name,
-//! category, position.
+//! Left rail: VEHICLE / TUNE. Carousel: square gradient cards anchored on
+//! the left and flowing left to right in order (the active card is the
+//! leftmost card, never centered, and following cards sit to its right),
+//! each showing the vehicle's own picture from the game files (see
+//! `pictures.rs`) over its make/model label; the active card swaps to the
+//! Vice magenta-to-gold gradient with a double highlight border. Right:
+//! (X) SPAWN VEHICLE / APPLY. Below the cards the L1/R1 category scrubber
+//! with the active category name beside it, then the left-aligned readout:
+//! name, action hint, position.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -15,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use pengvin_mod::overlay::Overlay;
 
-use crate::catalog::{CATEGORIES, Mode, TUNE_CARDS, VehicleEntry};
+use crate::catalog::{CATEGORIES, Mode, TUNE_CARDS, TuneAction, VehicleEntry};
 use crate::pictures::PictureService;
 use crate::state::UiState;
 
@@ -51,12 +53,17 @@ fn horizontal_grad(o: &Overlay, x: f32, y: f32, w: f32, h: f32, left: [f32; 4], 
     o.rect_gradient(x, y, w, h, &[left, right, right, left]);
 }
 
-/// Offset of card `i` from the carousel center, wrapped so the row is
-/// endless: at the first card the last ones sit on the left, and stepping
-/// past either end slides one step instead of rewinding.
-fn wrapped_offset(i: usize, scroll: f32, len: usize) -> f32 {
+/// Offset of card `i` to the right of the left-anchored active slot,
+/// wrapped so the row is endless: the active card sits at the left edge
+/// (offset 0) and following cards flow left to right (1, 2, 3...). During
+/// a wrap step the card leaving the active slot slides out to the left.
+fn forward_offset(i: usize, scroll: f32, len: usize) -> f32 {
     let len = len as f32;
-    (i as f32 - scroll + len * 0.5).rem_euclid(len) - len * 0.5
+    if len <= 1.0 {
+        return 0.0;
+    }
+    let d = (i as f32 - scroll).rem_euclid(len);
+    if d > len - 1.0 { d - len } else { d }
 }
 
 /// Font scale for `px` pixels at ribbon scale `s`.
@@ -188,7 +195,13 @@ impl Renderer {
         Some(id)
     }
 
-    pub fn draw(&mut self, o: &Overlay, state: &UiState) {
+    pub fn draw(
+        &mut self,
+        o: &Overlay,
+        state: &UiState,
+        thrusters_armed: bool,
+        thrust_binding: &str,
+    ) {
         let a = state.open_anim();
         if a <= 0.005 || o.width <= 1.0 || o.height <= 1.0 {
             return;
@@ -338,11 +351,14 @@ impl Renderer {
         let car_x = node_x + 48.0 * s;
         let right_hint_w = 196.0 * s;
         let car_w = (strip_x + strip_w - right_hint_w - car_x).max(280.0 * s);
-        let car_center_x = car_x + car_w * 0.5;
         let card_center_y = strip_y + 100.0 * s;
         let card_base = 148.0 * s;
         let card_active = 174.0 * s;
         let card_pitch = 164.0 * s;
+        // Left anchor: the active card's left edge sits at `car_x`; the row
+        // runs left to right from there, never centered on the strip.
+        let veh_anchor_x = car_x + card_active * 0.5;
+        let tune_anchor_x = car_x + card_active * 1.05 * 0.5;
 
         let chev_col = with_alpha([0.92, 0.95, 1.0, 0.52], a);
         draw_chevron(
@@ -383,11 +399,13 @@ impl Renderer {
             Mode::Vehicle => {
                 let cat = state.active_category();
                 let len = cat.vehicles.len();
-                // Prefetch pictures around the selection and the first
-                // few of each neighbouring category; categories now hold
-                // up to 46 vehicles, so never request the whole list.
+                // Prefetch pictures in the visible left-to-right window
+                // and the first few of each neighbouring category; never
+                // request the whole list.
+                let max_slot = (car_w / card_pitch).max(1.0);
                 for (i, veh) in cat.vehicles.iter().enumerate() {
-                    if wrapped_offset(i, scroll, len).abs() <= 5.0 {
+                    let offset = forward_offset(i, scroll, len);
+                    if (-1.5..=max_slot + 1.0).contains(&offset) {
                         self.pictures.request(veh.model);
                     }
                 }
@@ -398,16 +416,17 @@ impl Renderer {
                         self.pictures.request(veh.model);
                     }
                 }
+                let fade_start = (max_slot - 0.9).max(0.0);
                 for (i, veh) in cat.vehicles.iter().enumerate() {
-                    let offset = wrapped_offset(i, scroll, len);
-                    let dist = offset.abs();
-                    if dist > 3.0 {
+                    let offset = forward_offset(i, scroll, len);
+                    if offset < -1.2 || offset > max_slot + 0.5 {
                         continue;
                     }
+                    let dist = offset.abs();
                     let focus = (1.0 - dist.min(1.0)).powf(1.6);
                     let size = lerp(card_base, card_active, focus);
-                    let cx = car_center_x + offset * card_pitch + slide;
-                    let edge_fade = (1.0 - ((dist - 2.0).max(0.0) / 1.0)).clamp(0.0, 1.0);
+                    let cx = veh_anchor_x + offset * card_pitch + slide;
+                    let edge_fade = (1.0 - ((offset - fade_start) / 0.9).max(0.0)).clamp(0.0, 1.0);
                     let card_a = row_alpha * edge_fade;
                     if card_a <= 0.01 {
                         continue;
@@ -441,16 +460,26 @@ impl Renderer {
             Mode::Tune => {
                 let selected = state.selected_index();
                 let tune_pitch = 200.0 * s;
+                let tune_len = TUNE_CARDS.len();
                 for (i, card) in TUNE_CARDS.iter().enumerate() {
-                    let offset = i as f32 - scroll;
+                    let offset = forward_offset(i, scroll, tune_len);
+                    if offset < -1.2 || offset > 2.5 {
+                        continue;
+                    }
                     let focus = (1.0 - offset.abs().min(1.0)).powf(1.6);
                     let size = lerp(card_base * 1.04, card_active * 1.05, focus);
-                    let cx = car_center_x + offset * tune_pitch;
+                    let cx = tune_anchor_x + offset * tune_pitch;
+                    let subtitle = if card.action == TuneAction::Thrusters {
+                        let state_label = if thrusters_armed { "ARMED" } else { "OFF" };
+                        format!("{state_label} • HOLD {thrust_binding} TO FIRE")
+                    } else {
+                        card.subtitle.to_string()
+                    };
                     draw_tune_card(
                         o,
                         card.title,
                         card.make,
-                        card.subtitle,
+                        &subtitle,
                         card.accent_top,
                         card.accent_bottom,
                         cx - size * 0.5,
@@ -468,10 +497,14 @@ impl Renderer {
         }
         o.pop_clip();
 
-        // 5. Right-side action hint: (X) SPAWN VEHICLE / (X) APPLY
+        // 5. Right-side action hint: (X) SPAWN VEHICLE / APPLY / ARM
         let action_label = match state.mode() {
             Mode::Vehicle => "SPAWN VEHICLE",
-            Mode::Tune => "APPLY",
+            Mode::Tune => match state.active_tune().action {
+                TuneAction::Thrusters if thrusters_armed => "DISARM",
+                TuneAction::Thrusters => "ARM THRUSTERS",
+                _ => "APPLY",
+            },
         };
         let hint_x = car_x + car_w + 46.0 * s;
         let btn_r = 12.5 * s;
@@ -490,21 +523,28 @@ impl Renderer {
             with_alpha([0.12, 0.14, 0.20, 0.95], a),
             1,
         );
+        let label_x = hint_x + btn_r + 10.0 * s;
+        let label_max_w = (w - 10.0 * s - label_x).max(40.0 * s);
         o.text(
-            hint_x + btn_r + 10.0 * s,
+            label_x,
             card_center_y - 9.0 * s,
             action_label,
-            ts(o, 17.0, s),
+            fit_scale(o, action_label, ts(o, 17.0, s), label_max_w),
             with_alpha([0.96, 0.97, 1.0, 0.92], a),
             0,
         );
 
-        // 6. L1 / R1 category scrubber bar (VEHICLE mode only).
+        // 6. L1 / R1 category scrubber bar and the active category name
+        // (VEHICLE mode only), left-aligned under the card row.
         let bar_y = card_center_y + card_active * 0.5 + 14.0 * s;
         if state.mode() == Mode::Vehicle {
-            let track_w = (car_w * 0.44).clamp(240.0 * s, 460.0 * s);
-            let track_x = car_center_x - track_w * 0.5;
+            let cat = state.active_category();
             let track_h = (3.0 * s).max(2.0);
+            let badge_cy = bar_y + track_h * 0.5;
+            let l1_cx = car_x + 16.0 * s;
+            draw_bumper_badge(o, l1_cx, badge_cy, "L1", s, a);
+            let track_x = car_x + 40.0 * s;
+            let track_w = (car_w * 0.30).clamp(180.0 * s, 340.0 * s);
             o.rect(
                 track_x,
                 bar_y,
@@ -524,26 +564,42 @@ impl Renderer {
                 with_alpha([0.96, 0.97, 1.0, 0.92], a),
                 thumb_h * 0.5,
             );
-            draw_bumper_badge(o, track_x - 36.0 * s, bar_y + track_h * 0.5, "L1", s, a);
-            draw_bumper_badge(
-                o,
-                track_x + track_w + 36.0 * s,
-                bar_y + track_h * 0.5,
-                "R1",
-                s,
-                a,
+            let r1_cx = track_x + track_w + 24.0 * s;
+            draw_bumper_badge(o, r1_cx, badge_cy, "R1", s, a);
+            let cat_x = r1_cx + 34.0 * s;
+            let cat_max_w = (car_x + car_w - cat_x).max(80.0 * s);
+            let cat_scale = ts(o, 15.0, s);
+            o.circle(
+                cat_x - 8.0 * s,
+                badge_cy,
+                2.5 * s,
+                with_alpha([1.0, 0.40, 0.72, 0.95], a),
+                0.0,
+            );
+            o.text(
+                cat_x,
+                bar_y - 7.0 * s,
+                cat.label,
+                fit_scale(o, cat.label, cat_scale, cat_max_w),
+                with_alpha([1.0, 1.0, 1.0, 0.96], a),
+                0,
             );
         }
 
-        // 7. Centered readout: name, category, position.
+        // 7. Left-aligned readout: name, action hint, position / status.
         let title_y = bar_y + 14.0 * s;
+        let text_x = car_x;
         let (big_title, sub1, sub2) = match state.mode() {
             Mode::Vehicle => {
                 let v = state.active_vehicle();
                 let cat = state.active_category();
                 (
                     v.full_name(),
-                    format!("{} • PRESS X TO SPAWN", cat.label),
+                    if v.preset != 0 {
+                        "FACTORY PRESET VARIANT • PRESS X TO SPAWN".to_string()
+                    } else {
+                        "PRESS X TO SPAWN".to_string()
+                    },
                     format!(
                         "{} / {}",
                         state.selected_index() + 1,
@@ -553,40 +609,51 @@ impl Renderer {
             }
             Mode::Tune => {
                 let t = state.active_tune();
-                (
-                    t.title.to_string(),
-                    "VEHICLE CARE • PRESS X TO APPLY".to_string(),
-                    t.subtitle.to_string(),
-                )
+                if t.action == TuneAction::Thrusters {
+                    let sub1 = if thrusters_armed {
+                        format!(
+                            "ARMED • HOLD {thrust_binding} TO LIFT • W THRUST • S DESCEND • A/D STEER"
+                        )
+                    } else {
+                        format!("OFF • PRESS X TO ARM • HOLD {thrust_binding} TO FIRE")
+                    };
+                    (t.title.to_string(), sub1, t.subtitle.to_string())
+                } else {
+                    (
+                        t.title.to_string(),
+                        "VEHICLE CARE • PRESS X TO APPLY".to_string(),
+                        t.subtitle.to_string(),
+                    )
+                }
             }
         };
         o.text(
-            car_center_x,
+            text_x,
             title_y,
             &big_title,
             fit_scale(o, &big_title, ts(o, 26.0, s), car_w),
             with_alpha([1.0, 1.0, 1.0, 0.98], a),
-            1,
+            0,
         );
         o.text(
-            car_center_x,
+            text_x,
             title_y + 28.0 * s,
             &sub1,
-            ts(o, 15.0, s),
+            fit_scale(o, &sub1, ts(o, 15.0, s), car_w),
             with_alpha([0.92, 0.95, 0.99, 0.92], a),
-            1,
+            0,
         );
         let (sub2_text, sub2_col) = match state.status_text() {
             Some(status) => (status, [1.0, 0.86, 0.44, 0.98]),
             None => (sub2.as_str(), [0.82, 0.87, 0.94, 0.78]),
         };
         o.text(
-            car_center_x,
+            text_x,
             title_y + 46.0 * s,
             sub2_text,
-            ts(o, 13.0, s),
+            fit_scale(o, sub2_text, ts(o, 13.0, s), car_w),
             with_alpha(sub2_col, a),
-            1,
+            0,
         );
     }
 
@@ -893,14 +960,25 @@ fn draw_chevron(
 
 #[cfg(test)]
 mod tests {
-    use super::wrapped_offset;
+    use super::forward_offset;
 
     #[test]
-    fn carousel_offsets_wrap_at_both_ends() {
-        assert_eq!(wrapped_offset(0, 0.0, 6), 0.0);
-        assert_eq!(wrapped_offset(5, 0.0, 6), -1.0);
-        assert_eq!(wrapped_offset(1, 0.0, 6), 1.0);
-        assert!((wrapped_offset(0, 5.5, 6) - 0.5).abs() < 0.001);
-        assert!((wrapped_offset(5, 5.5, 6) + 0.5).abs() < 0.001);
+    fn carousel_flows_left_to_right_and_wraps_at_the_seam() {
+        // Active card at the left anchor; following cards go right.
+        assert_eq!(forward_offset(0, 0.0, 6), 0.0);
+        assert_eq!(forward_offset(1, 0.0, 6), 1.0);
+        assert_eq!(forward_offset(5, 0.0, 6), 5.0);
+        // Mid-step from the last card to the first across the seam: the
+        // old card slides out to the left, the new one enters at the anchor.
+        assert!((forward_offset(0, 5.5, 6) - 0.5).abs() < 0.001);
+        assert!((forward_offset(5, 5.5, 6) + 0.5).abs() < 0.001);
+        assert!((forward_offset(1, 5.5, 6) - 1.5).abs() < 0.001);
+        // Mid-step backwards from the first card to the last.
+        assert!((forward_offset(0, -0.5, 6) - 0.5).abs() < 0.001);
+        assert!((forward_offset(5, -0.5, 6) + 0.5).abs() < 0.001);
+        // Three-card Tune row and the single-card edge case.
+        assert_eq!(forward_offset(1, 0.0, 3), 1.0);
+        assert_eq!(forward_offset(2, 0.0, 3), 2.0);
+        assert_eq!(forward_offset(0, 0.0, 1), 0.0);
     }
 }
