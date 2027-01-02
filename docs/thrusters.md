@@ -1,14 +1,18 @@
 # Thrusters
 
-Arm from Car Care, then hold **E** (pad: right shoulder).
+Arm from Car Care, then use an Xbox controller.
 
-| Key | Action |
+| Button | Action |
 | --- | --- |
-| G | Switch Thrust / Rocket mode |
-| H | Switch Air / Boost style (Boost adds flames, same physics) |
+| Hold RB | Fire thrusters |
+| RT / LT / left stick | Drive, brake or descend, steer or yaw |
+| LB + D-pad left | Switch Thrust / Rocket mode |
+| LB + D-pad right | Switch Air / Boost style (Boost adds flames, same physics) |
 
-* **Thrust:** rear jets launch forward while fan suction holds the car down. S closes the jets and keeps suction.
-* **Rocket:** downward jets lift and climb. S descends gently, W pushes forward, A/D yaws in the air.
+Keyboard fallbacks: E fires, G switches mode, H switches style.
+
+* **Thrust:** rear jets launch forward while fan suction holds the car down. LT closes the jets and keeps suction.
+* **Rocket:** downward jets lift and climb. LT descends gently, RT pushes forward, left stick yaws in the air.
 * **Tank:** about 5 seconds of full flow, weaker near empty, about 30 seconds to refill.
 * **Weight:** bigger vehicles accelerate less (estimated from size). Large trucks cannot hover.
 

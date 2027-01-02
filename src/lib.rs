@@ -128,7 +128,7 @@ impl NativeMod for XenonMod {
             .actions()
             .action("xenon.thrusters", "Hold Xenon thrusters")
             .description(
-                "Hold while driving with thrusters armed. Thrust mode launches forward; Rocket mode hops and hovers (S descends, W pushes forward, A/D yaws).",
+                "Hold RB while driving with thrusters armed. Thrust mode launches forward; Rocket mode hops and hovers (LT descends, RT pushes forward, left stick yaws).",
             )
             .default_key(KeyChord::key(VK_E))
             .default_pad(PadChord::new(PAD_RIGHT_SHOULDER))
@@ -144,12 +144,14 @@ impl NativeMod for XenonMod {
             .action("xenon.thrusters.mode", "Thrust / Rocket mode")
             .description("Switch thruster mode while armed.")
             .default_key(KeyChord::key(b'G'))
+            .default_pad(PadChord::new(PAD_LEFT_SHOULDER | PAD_DPAD_LEFT))
             .consume(false)
             .on_trigger(on_mode_action, user);
         host.actions()
             .action("xenon.thrusters.style", "Air / Boost style")
             .description("Add or remove rocket flames while armed.")
             .default_key(KeyChord::key(b'H'))
+            .default_pad(PadChord::new(PAD_LEFT_SHOULDER | PAD_DPAD_RIGHT))
             .consume(false)
             .on_trigger(on_style_action, user);
         Ok(())
@@ -319,11 +321,14 @@ impl NativeMod for XenonMod {
         if !connected {
             return 0;
         }
-        let thrust_mask = if self.jet.lock().map(|j| j.armed()).unwrap_or(false) {
-            self.thrust_pad_mask()
-        } else {
-            0
-        };
+        let mut thrust_mask = 0;
+        if self.jet.lock().map(|j| j.armed()).unwrap_or(false) {
+            thrust_mask = self.thrust_pad_mask();
+            // Keep the LB + D-pad toggles from also reaching the title.
+            if pad.buttons & PAD_LEFT_SHOULDER != 0 {
+                thrust_mask |= PAD_DPAD_LEFT | PAD_DPAD_RIGHT;
+            }
+        }
         let Ok(mut s) = self.shared.lock() else {
             return thrust_mask;
         };
@@ -475,7 +480,7 @@ impl XenonMod {
                 return text.to_string();
             }
         }
-        "E".to_string()
+        "RB".to_string()
     }
 }
 

@@ -151,7 +151,7 @@ impl Rig {
         self.footprint = self.measure(car);
         self.fx_warned = false;
         self.asset_ready();
-        format!("Thrusters armed: hold {binding} (G mode, H style)")
+        format!("Thrusters armed: hold {binding} (LB + D-pad left: mode, right: flames)")
     }
 
     pub fn shutdown(&mut self) {
