@@ -2,6 +2,8 @@
 
 mod catalog;
 mod game;
+mod jet;
+mod jet_rig;
 mod pictures;
 mod render;
 mod state;
@@ -9,6 +11,7 @@ mod thrusters;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use pengvin_mod::actions::{ActionId, KeyChord, PadChord};
 use pengvin_mod::input::{
@@ -19,7 +22,10 @@ use pengvin_mod::input::{
 use pengvin_mod::overlay::Overlay;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 
+use crate::catalog::TuneAction;
 use crate::game::GameBridge;
+use crate::jet::{Mode, Style};
+use crate::jet_rig::{Hud, Rig};
 use crate::render::Renderer;
 use crate::state::{PendingCommand, UiState};
 
@@ -47,9 +53,12 @@ pub struct XenonMod {
     host: Host,
     shared: Mutex<SharedState>,
     game: Mutex<GameBridge>,
+    jet: Mutex<Rig>,
     renderer: Mutex<Renderer>,
     toggle_action: Mutex<Option<ActionId>>,
     thrust_action: Mutex<Option<ActionId>>,
+    mode_presses: AtomicU32,
+    style_presses: AtomicU32,
     logged_picture_status: Mutex<Option<String>>,
 }
 
@@ -64,6 +73,18 @@ unsafe extern "C" fn on_toggle_action(user: usize, _id: ActionId) {
 unsafe extern "C" fn on_thrusters_action(_user: usize, _id: ActionId) {
     // Held state is polled every tick; the trigger only needs to exist for the
     // host-managed rebindable action and its `consume` behavior.
+}
+
+unsafe extern "C" fn on_mode_action(user: usize, _id: ActionId) {
+    // SAFETY: `user` is the heap-pinned `XenonMod` pointer registered in `register()`.
+    let m = unsafe { &*(user as *const XenonMod) };
+    m.mode_presses.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "C" fn on_style_action(user: usize, _id: ActionId) {
+    // SAFETY: `user` is the heap-pinned `XenonMod` pointer registered in `register()`.
+    let m = unsafe { &*(user as *const XenonMod) };
+    m.style_presses.fetch_add(1, Ordering::Relaxed);
 }
 
 impl NativeMod for XenonMod {
@@ -81,21 +102,25 @@ impl NativeMod for XenonMod {
             host,
             shared: Mutex::new(SharedState::new()),
             game: Mutex::new(GameBridge::new(host)),
+            jet: Mutex::new(Rig::new(host)),
             renderer: Mutex::new(Renderer::new(host.title_dir().to_string(), data_dir)),
             toggle_action: Mutex::new(None),
             thrust_action: Mutex::new(None),
+            mode_presses: AtomicU32::new(0),
+            style_presses: AtomicU32::new(0),
             logged_picture_status: Mutex::new(None),
         })
     }
 
     fn register(&self, host: Host) -> Result<(), String> {
+        let user = self as *const Self as usize;
         let id = host
             .actions()
             .action("xenon.toggle", "Toggle Xenon")
             .description("Open or close the Xenon vehicle spawner and car care ribbon.")
             .default_key(KeyChord::key(VK_F7))
             .default_pad(PadChord::new(PAD_LEFT_SHOULDER | PAD_DPAD_DOWN))
-            .on_trigger(on_toggle_action, self as *const Self as usize);
+            .on_trigger(on_toggle_action, user);
         if let Ok(mut slot) = self.toggle_action.lock() {
             *slot = id;
         }
@@ -103,7 +128,7 @@ impl NativeMod for XenonMod {
             .actions()
             .action("xenon.thrusters", "Hold Xenon thrusters")
             .description(
-                "Hold while driving a road vehicle with thrusters armed to fire underbody rocket lift (fire alone lifts; W adds forward thrust, S descends, A/D steers).",
+                "Hold while driving with thrusters armed. Thrust mode launches forward; Rocket mode hops and hovers (S descends, W pushes forward, A/D yaws).",
             )
             .default_key(KeyChord::key(VK_E))
             .default_pad(PadChord::new(PAD_RIGHT_SHOULDER))
@@ -111,10 +136,22 @@ impl NativeMod for XenonMod {
             // key listener needs it for category stepping. The bound key is
             // blocked from the title while thrusters are armed instead.
             .consume(false)
-            .on_trigger(on_thrusters_action, self as *const Self as usize);
+            .on_trigger(on_thrusters_action, user);
         if let Ok(mut slot) = self.thrust_action.lock() {
             *slot = thrust_id;
         }
+        host.actions()
+            .action("xenon.thrusters.mode", "Thrust / Rocket mode")
+            .description("Switch thruster mode while armed.")
+            .default_key(KeyChord::key(b'G'))
+            .consume(false)
+            .on_trigger(on_mode_action, user);
+        host.actions()
+            .action("xenon.thrusters.style", "Air / Boost style")
+            .description("Add or remove rocket flames while armed.")
+            .default_key(KeyChord::key(b'H'))
+            .consume(false)
+            .on_trigger(on_style_action, user);
         Ok(())
     }
 
@@ -134,17 +171,19 @@ impl NativeMod for XenonMod {
             Err(_) => return,
         };
 
-        let thrusters_armed = self
-            .game
+        let mode_pressed = self.mode_presses.swap(0, Ordering::Relaxed) % 2 == 1;
+        let style_pressed = self.style_presses.swap(0, Ordering::Relaxed) % 2 == 1;
+        let (thrusters_armed, jet_busy) = self
+            .jet
             .lock()
-            .map(|g| g.thrusters_armed())
-            .unwrap_or(false);
+            .map(|j| (j.armed(), j.needs_tick()))
+            .unwrap_or((false, false));
         if thrusters_armed {
             self.block_thrust_key();
         }
 
         // Fast path when closed, idle, and no spawn/thruster work is pending.
-        if !is_open && !has_anim && pending_cmd.is_none() && !thrusters_armed {
+        if !is_open && !has_anim && pending_cmd.is_none() && !jet_busy {
             let need_tick = self
                 .game
                 .lock()
@@ -161,17 +200,32 @@ impl NativeMod for XenonMod {
         let mut command_update = None;
         let mut spawn_update = None;
         let mut thrust_update = None;
+        if let Ok(mut jet) = self.jet.lock() {
+            if thrusters_armed && !is_open {
+                if mode_pressed {
+                    command_update = Some(jet.cycle_mode());
+                }
+                if style_pressed {
+                    command_update = Some(jet.cycle_style());
+                }
+            }
+            thrust_update = jet.tick(dt, fire_requested, player_ready);
+        }
         if let Ok(mut game) = self.game.lock() {
             if let Some(cmd) = pending_cmd {
                 command_update = Some(match cmd {
                     PendingCommand::Spawn {
                         key, name, preset, ..
                     } => game.request_spawn(key, name, preset),
+                    PendingCommand::Tune(action) if action == TuneAction::Thrusters => self
+                        .jet
+                        .lock()
+                        .map(|mut j| j.toggle(&fire_binding))
+                        .unwrap_or_else(|_| "Internal lock error".to_string()),
                     PendingCommand::Tune(action) => game.apply_tune(action, &fire_binding),
                 });
             }
             spawn_update = game.tick_spawn(dt, player_ready);
-            thrust_update = game.tick_thrusters(dt, fire_requested, player_ready);
         } else if pending_cmd.is_some() {
             command_update = Some("Internal lock error".to_string());
         }
@@ -190,6 +244,14 @@ impl NativeMod for XenonMod {
     }
 
     fn overlay(&self, surface: &Overlay) {
+        let (thrust_armed, hud) = self
+            .jet
+            .lock()
+            .map(|j| (j.armed(), j.hud()))
+            .unwrap_or((false, None));
+        if let Some(hud) = hud {
+            draw_gauge(surface, hud);
+        }
         let open_or_fading = self
             .shared
             .lock()
@@ -198,11 +260,6 @@ impl NativeMod for XenonMod {
         if !open_or_fading {
             return;
         }
-        let thrust_armed = self
-            .game
-            .lock()
-            .map(|g| g.thrusters_armed())
-            .unwrap_or(false);
         let thrust_binding = self.thrust_binding();
         let Ok(shared) = self.shared.lock() else {
             return;
@@ -262,12 +319,7 @@ impl NativeMod for XenonMod {
         if !connected {
             return 0;
         }
-        let thrust_mask = if self
-            .game
-            .lock()
-            .map(|g| g.thrusters_armed())
-            .unwrap_or(false)
-        {
+        let thrust_mask = if self.jet.lock().map(|j| j.armed()).unwrap_or(false) {
             self.thrust_pad_mask()
         } else {
             0
@@ -334,6 +386,9 @@ impl NativeMod for XenonMod {
     }
 
     fn shutdown(&self) {
+        if let Ok(mut j) = self.jet.lock() {
+            j.shutdown();
+        }
         if let Ok(mut g) = self.game.lock() {
             g.shutdown();
         }
@@ -341,6 +396,32 @@ impl NativeMod for XenonMod {
             renderer.shutdown();
         }
     }
+}
+
+/// Air tank bar with the current mode and style, shown while armed.
+fn draw_gauge(surface: &Overlay, hud: Hud) {
+    let w = surface.width * 0.16;
+    let h = surface.height * 0.012;
+    let x = surface.width * 0.80;
+    let y = surface.height * 0.90;
+    let mode = match hud.mode {
+        Mode::Thrust => "THRUST",
+        Mode::Rocket => "ROCKET",
+    };
+    let style = match hud.style {
+        Style::Air => "AIR",
+        Style::Boost => "BOOST",
+    };
+    let label = format!("{mode} · {style} · {:.0}%", hud.level * 100.0);
+    let scale = surface.text_scale(0.018);
+    surface.text(x, y - h * 2.5, &label, scale, [1.0, 1.0, 1.0, 0.95], 0);
+    surface.rect(x, y, w, h, [0.0, 0.0, 0.0, 0.55], h * 0.5);
+    let color = if hud.level > 0.2 {
+        [0.85, 0.93, 1.0, 0.95]
+    } else {
+        [1.0, 0.45, 0.2, 0.95]
+    };
+    surface.rect(x, y, w * hud.level, h, color, h * 0.5);
 }
 
 impl XenonMod {
