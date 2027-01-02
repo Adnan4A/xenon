@@ -1,5 +1,5 @@
 //! Host side of the thrusters: arming, forces, particle effects and HUD state.
-//! Native hashes and argument layouts match the ones already used in `game.rs`.
+//! Native hashes and argument layouts match the verified 1.0.2.1 calls in `game.rs`.
 
 use pengvin_mod::{Host, LogLevel};
 
@@ -10,31 +10,41 @@ use crate::thrusters::{
     Basis, DriverInput, MAX_TICK_DT, basis_from_forward_right, opposite_pair,
 };
 
-const PLAYER_PED_ID: u64 = 0x01B83FEBEBB4CFD6;
-const DOES_ENTITY_EXIST: u64 = 0x4D2C8637A6D47BF1;
-const GET_ENTITY_MODEL: u64 = 0x93D01A2E60D12B74;
-const GET_VEHICLE_PED_IS_IN: u64 = 0x9E45F9F75D6F1C99;
-const GET_PED_IN_VEHICLE_SEAT: u64 = 0xF68A1DA6FCD70A89;
-const GET_MODEL_DIMENSIONS: u64 = 0x9C3AAE3C60CC3F8E;
-const GET_OFFSET_FROM_ENTITY: u64 = 0x11C23699B4F60826;
-const GET_ENTITY_SPEED_VECTOR: u64 = 0x3D0AA47555F1EF47;
-const IS_ENTITY_IN_AIR: u64 = 0x24B70869C5D42D4B;
-const NETWORK_HAS_CONTROL: u64 = 0xEB63F26D07A6DF17;
-const NETWORK_REQUEST_CONTROL: u64 = 0xD81606B9D175DFBE;
-const APPLY_FORCE: u64 = 0xF01BDF6E8BFF80DC;
-const APPLY_FORCE_COM: u64 = 0x5CDB5F7CDE47EBF7;
-const GET_GAME_TIMER: u64 = 0x6EB4D01B9C0AFDF6;
-const GET_CONTROL_NORMAL: u64 = 0xB30E0D4CCCA58EB9;
-const CONTROL_STEER: u64 = 59;
-const CONTROL_ACCELERATE: u64 = 71;
-const CONTROL_BRAKE: u64 = 72;
-const HAS_PTFX_LOADED: u64 = 0xC74A3F21C4A60F7A;
-const REQUEST_PTFX: u64 = 0xFFA7BEAD6DA8B1EF;
-const USE_PTFX: u64 = 0x2CF9C27BEE58EBA7;
-const START_PTFX: u64 = 0xDFA4ED4CA4A0BD7B;
-const STOP_PTFX: u64 = 0x2EA7FCBE9BA87EC2;
-const REMOVE_PTFX: u64 = 0x86CB37D69FF2D9D8;
-const PTFX_EXISTS: u64 = 0xC8BFBD1B9A7C664E;
+type Handle = [u64; 2];
+
+const GET_PLAYER_PED: u64 = 0x2DFE_46C8_D8A0_DAA1;
+const GET_VEHICLE_PED_IS_USING: u64 = 0xE5D1_5782_9F6B_52FE;
+const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
+const GET_ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
+const GET_PED_IN_VEHICLE_SEAT: u64 = 0x8F49_AC99_44BF_22DD;
+const GET_MODEL_DIMENSIONS: u64 = 0x2FAB_5818_2347_222A;
+const GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS: u64 = 0x4F1E_D7B7_E766_0CD7;
+const GET_ENTITY_FORWARD_VECTOR: u64 = 0xA44F_6468_DBED_263F;
+const GET_ENTITY_SPEED_VECTOR: u64 = 0x95BE_623A_0D24_F67E;
+const IS_ENTITY_IN_AIR: u64 = 0xB68D_FF49_7791_C813;
+const APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS: u64 = 0xACCB_24C8_CE25_8313;
+const APPLY_FORCE_TO_ENTITY: u64 = 0xCCC0_F63B_0EA1_70A2;
+const GET_GAME_TIMER: u64 = 0x582C_0998_B098_1713;
+const GET_CONTROL_UNBOUND_NORMAL: u64 = 0x13AD_F63A_A47B_2F63;
+const INPUT_STEER: u32 = 0xF1E2_852C;
+const INPUT_ACCELERATE: u32 = 0x5B9F_D4E2;
+const INPUT_BRAKE: u32 = 0x6E1F_639B;
+const HAS_NAMED_PTFX_ASSET_LOADED: u64 = 0x6EC7_0A29_9A44_8D0D;
+const REQUEST_NAMED_PTFX_ASSET: u64 = 0x43F2_B170_0D4D_CAC4;
+const USE_PARTICLE_FX_ASSET: u64 = 0x3DCB_22ED_5EF2_4F80;
+const START_PTFX_LOOPED_ON_ENTITY: u64 = 0x5841_BD56_08DD_AE5F;
+const STOP_PARTICLE_FX_LOOPED: u64 = 0xF774_ECC4_DD68_F0C5;
+const REMOVE_PARTICLE_FX: u64 = 0x8636_76D6_BA6A_670A;
+const DOES_PARTICLE_FX_LOOPED_EXIST: u64 = 0x9E17_70D5_622A_500A;
+
+/// Non-road model tests (same verified hashes as `game.rs`).
+const NOT_ROAD_MODEL_NATIVES: [u64; 5] = [
+    0xA48B_C4EA_8663_0383, // BOAT
+    0xB987_4E62_FB53_9C94, // JETSKI
+    0x6241_EB3F_464A_92E9, // HELI
+    0x5350_7852_9427_C5E3, // PLANE
+    0x3E12_0E8B_03F7_3707, // TRAIN
+];
 
 const ASSET: u32 = joaat("core");
 const AIR_FX: u32 = joaat("veh_engine_smoke_plane_prop");
@@ -56,7 +66,7 @@ pub struct Hud {
 pub struct Rig {
     host: Host,
     armed: bool,
-    vehicle: i32,
+    vehicle: Handle,
     footprint: Footprint,
     mode: Mode,
     style: Style,
@@ -74,7 +84,7 @@ impl Rig {
         Self {
             host,
             armed: false,
-            vehicle: 0,
+            vehicle: [0; 2],
             footprint: Footprint::DEFAULT,
             mode: Mode::Thrust,
             style: Style::Air,
@@ -129,13 +139,13 @@ impl Rig {
         }
         let natives = self.host.natives();
         let required = [
-            PLAYER_PED_ID,
-            GET_VEHICLE_PED_IS_IN,
+            GET_PLAYER_PED,
+            GET_VEHICLE_PED_IS_USING,
             GET_PED_IN_VEHICLE_SEAT,
             GET_ENTITY_MODEL,
-            GET_OFFSET_FROM_ENTITY,
-            APPLY_FORCE,
-            APPLY_FORCE_COM,
+            GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS,
+            APPLY_FORCE_TO_ENTITY,
+            APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS,
         ];
         if !required.iter().all(|&hash| natives.exists(hash)) {
             return "Thrusters unavailable: missing game natives".to_string();
@@ -180,8 +190,11 @@ impl Rig {
             self.tank.recharge(step);
             return None;
         }
-        if step <= 0.0 || !self.have_control(car) {
+        if step <= 0.0 {
             return None;
+        }
+        if !self.exists(car) {
+            return Some(self.disarm("vehicle gone"));
         }
         let Some(basis) = self.basis(car) else {
             self.release();
@@ -206,12 +219,12 @@ impl Rig {
 
         self.push_center(car, out.impulse);
         for pair in out.couples {
-            if pair.impulse == 0.0 {
+            if pair.force[0].abs() + pair.force[1].abs() + pair.force[2].abs() < 1e-5 {
                 continue;
             }
-            for (force, offset) in opposite_pair(pair, basis) {
-                self.push_at(car, force, offset);
-            }
+            let opposite = opposite_pair(pair);
+            self.push_at(car, pair.force, pair.offset);
+            self.push_at(car, opposite.force, opposite.offset);
         }
         self.effects(car, input.steer, airborne);
 
@@ -224,7 +237,7 @@ impl Rig {
     fn disarm(&mut self, reason: &str) -> String {
         self.release();
         self.armed = false;
-        self.vehicle = 0;
+        self.vehicle = [0; 2];
         format!("Thrusters off ({reason})")
     }
 
@@ -256,186 +269,239 @@ impl Rig {
         (dt as f32).clamp(0.0, MAX_TICK_DT)
     }
 
-    fn driver_vehicle(&self) -> Option<i32> {
+    fn driver_vehicle(&self) -> Option<Handle> {
         let natives = self.host.natives();
-        // SAFETY: natives take the listed script cells and return one cell.
-        let ped = unsafe { natives.call::<1>(PLAYER_PED_ID, &[]) }?[0] as u32 as i32;
-        if ped <= 0 {
+        // SAFETY: player index 0 in, a two-cell entity handle out.
+        let ped = unsafe { natives.call::<2>(GET_PLAYER_PED, &[0]) }?;
+        if !valid(ped) {
             return None;
         }
-        // SAFETY: as above.
-        let car = unsafe { natives.call::<1>(GET_VEHICLE_PED_IS_IN, &[ped as u64, 0]) }?[0] as u32
-            as i32;
-        if car <= 0 || !self.exists(car) {
+        // SAFETY: ped handle plus a flag in, a two-cell vehicle handle out.
+        let car =
+            unsafe { natives.call::<2>(GET_VEHICLE_PED_IS_USING, &[ped[0], ped[1], 0]) }?;
+        if !valid(car) || !self.exists(car) {
             return None;
         }
-        // SAFETY: as above; seat -1 is the driver.
+        // SAFETY: vehicle handle plus seat -1 (driver) in, a two-cell ped handle out.
+        let seat = u64::from((-1i32) as u32);
         let driver =
-            unsafe { natives.call::<1>(GET_PED_IN_VEHICLE_SEAT, &[car as u64, -1_i64 as u64]) }?
-                [0] as u32 as i32;
+            unsafe { natives.call::<2>(GET_PED_IN_VEHICLE_SEAT, &[car[0], car[1], seat]) }?;
         (driver == ped).then_some(car)
     }
 
-    fn exists(&self, entity: i32) -> bool {
+    fn exists(&self, entity: Handle) -> bool {
+        if !valid(entity) {
+            return false;
+        }
         let natives = self.host.natives();
         !natives.exists(DOES_ENTITY_EXIST)
-            // SAFETY: one entity handle in, one cell out.
-            || unsafe { natives.call::<1>(DOES_ENTITY_EXIST, &[entity as u64]) }
-                .is_some_and(|out| out[0] != 0)
+            // SAFETY: entity handle in, one cell out.
+            || unsafe { natives.call::<1>(DOES_ENTITY_EXIST, &[entity[0], entity[1]]) }
+                .is_some_and(|out| (out[0] & 0xFF) != 0)
     }
 
-    fn model(&self, car: i32) -> u64 {
-        // SAFETY: one entity handle in, one cell out.
-        unsafe { self.host.natives().call::<1>(GET_ENTITY_MODEL, &[car as u64]) }
-            .map_or(0, |out| out[0])
+    fn model(&self, car: Handle) -> u64 {
+        // SAFETY: entity handle in, one cell out.
+        unsafe {
+            self.host
+                .natives()
+                .call::<1>(GET_ENTITY_MODEL, &[car[0], car[1]])
+        }
+        .map_or(0, |out| out[0])
     }
 
-    fn is_road(&self, car: i32) -> bool {
+    fn is_road(&self, car: Handle) -> bool {
         let model = self.model(car);
-        model != 0 && is_road_model_key(model)
+        if model == 0 || !is_road_model_key(model) {
+            return false;
+        }
+        let natives = self.host.natives();
+        for hash in NOT_ROAD_MODEL_NATIVES {
+            if !natives.exists(hash) {
+                continue;
+            }
+            let hit = unsafe { natives.call::<1>(hash, &[model]) }
+                .map(|r| (r[0] & 0xFF) != 0)
+                .unwrap_or(false);
+            if hit {
+                return false;
+            }
+        }
+        true
     }
 
-    fn measure(&self, car: i32) -> Footprint {
+    fn measure(&self, car: Handle) -> Footprint {
         let natives = self.host.natives();
         let model = self.model(car);
         if model == 0 || !natives.exists(GET_MODEL_DIMENSIONS) {
             return Footprint::DEFAULT;
         }
-        let mut out = [0u64; 4];
-        let base = out.as_mut_ptr() as u64;
-        // SAFETY: both out-pointers address two live cells for this synchronous call.
-        if unsafe { !natives.call_void(GET_MODEL_DIMENSIONS, &[model, base, base + 16]) } {
+        let mut mn = [0.0f32; 8];
+        let mut mx = [0.0f32; 8];
+        let mn_ptr = mn.as_mut_ptr() as u64;
+        let mx_ptr = mx.as_mut_ptr() as u64;
+        // SAFETY: both out-pointers address live float buffers for this synchronous call.
+        let called = unsafe { natives.call_void(GET_MODEL_DIMENSIONS, &[model, mn_ptr, mx_ptr]) };
+        if !called {
             return Footprint::DEFAULT;
         }
-        Footprint::from_bounds(unpack_vec3(out[0], out[1]), unpack_vec3(out[2], out[3]))
+        Footprint::from_bounds([mn[0], mn[1], mn[2]], [mx[0], mx[1], mx[2]])
+            .unwrap_or(Footprint::DEFAULT)
     }
 
-    fn have_control(&self, car: i32) -> bool {
-        let natives = self.host.natives();
-        if !natives.exists(NETWORK_HAS_CONTROL) {
-            return true;
-        }
-        // SAFETY: one entity handle in, one cell out.
-        let owned = unsafe { natives.call::<1>(NETWORK_HAS_CONTROL, &[car as u64]) }
-            .is_some_and(|out| out[0] != 0);
-        if !owned && natives.exists(NETWORK_REQUEST_CONTROL) {
-            // SAFETY: one entity handle in.
-            let _ = unsafe { natives.invoke(NETWORK_REQUEST_CONTROL, &[car as u64]) };
-        }
-        owned
-    }
-
-    fn world_offset(&self, car: i32, local: [f32; 3]) -> Option<[f32; 3]> {
+    fn world_offset(&self, car: Handle, local: [f32; 3]) -> Option<[f32; 3]> {
         let offset = pack_vec3(local[0], local[1], local[2]);
-        // SAFETY: entity plus a packed vector in, a vector out.
+        // SAFETY: entity handle plus a packed vector in, a packed vector out.
         let out = unsafe {
-            self.host
-                .natives()
-                .call::<2>(GET_OFFSET_FROM_ENTITY, &[car as u64, offset[0], offset[1]])
+            self.host.natives().call::<2>(
+                GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS,
+                &[car[0], car[1], offset[0], offset[1]],
+            )
         }?;
-        let (x, y, z) = unpack_vec3(out[0], out[1]);
+        let (x, y, z) = unpack_vec3(out);
         (x.is_finite() && y.is_finite() && z.is_finite()).then_some([x, y, z])
     }
 
-    fn basis(&self, car: i32) -> Option<Basis> {
-        let origin = self.world_offset(car, [0.0, 0.0, 0.0])?;
-        let forward = self.world_offset(car, [0.0, 1.0, 0.0])?;
-        let right = self.world_offset(car, [1.0, 0.0, 0.0])?;
-        basis_from_forward_right(
-            std::array::from_fn(|i| forward[i] - origin[i]),
-            std::array::from_fn(|i| right[i] - origin[i]),
-        )
+    fn basis(&self, car: Handle) -> Option<Basis> {
+        if let (Some(origin), Some(forward), Some(right)) = (
+            self.world_offset(car, [0.0, 0.0, 0.0]),
+            self.world_offset(car, [0.0, 1.0, 0.0]),
+            self.world_offset(car, [1.0, 0.0, 0.0]),
+        ) {
+            if let Some(basis) = basis_from_forward_right(
+                std::array::from_fn(|i| forward[i] - origin[i]),
+                std::array::from_fn(|i| right[i] - origin[i]),
+            ) {
+                return Some(basis);
+            }
+        }
+        let natives = self.host.natives();
+        if !natives.exists(GET_ENTITY_FORWARD_VECTOR) {
+            return None;
+        }
+        // SAFETY: entity handle in, a packed forward vector out.
+        let out =
+            unsafe { natives.call::<2>(GET_ENTITY_FORWARD_VECTOR, &[car[0], car[1]]) }?;
+        let (fx, fy, fz) = unpack_vec3(out);
+        if !(fx.is_finite() && fy.is_finite() && fz.is_finite()) {
+            return None;
+        }
+        basis_from_forward_right([fx, fy, fz], [fy, -fx, 0.0])
     }
 
-    fn control(&self, control: u64) -> f32 {
+    fn control(&self, control: u32) -> f32 {
         let natives = self.host.natives();
-        if !natives.exists(GET_CONTROL_NORMAL) {
+        if !natives.exists(GET_CONTROL_UNBOUND_NORMAL) {
             return 0.0;
         }
-        // SAFETY: pad index and control index in, one float cell out.
-        unsafe { natives.call::<1>(GET_CONTROL_NORMAL, &[0, control]) }
-            .map_or(0.0, |out| f32::from_bits(out[0] as u32))
+        // SAFETY: pad index and control hash in, one float cell out.
+        unsafe {
+            natives.call::<1>(
+                GET_CONTROL_UNBOUND_NORMAL,
+                &[0, u64::from(control)],
+            )
+        }
+        .map(|out| f32::from_bits(out[0] as u32))
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
     }
 
     fn driver_input(&self) -> DriverInput {
         DriverInput {
-            climb: (self.control(CONTROL_ACCELERATE).clamp(0.0, 1.0)
-                - self.control(CONTROL_BRAKE).clamp(0.0, 1.0))
+            climb: (self.control(INPUT_ACCELERATE).clamp(0.0, 1.0)
+                - self.control(INPUT_BRAKE).clamp(0.0, 1.0))
             .clamp(-1.0, 1.0),
-            steer: self.control(CONTROL_STEER).clamp(-1.0, 1.0),
+            steer: self.control(INPUT_STEER).clamp(-1.0, 1.0),
         }
     }
 
-    fn airborne(&self, car: i32) -> bool {
+    fn airborne(&self, car: Handle) -> bool {
         let natives = self.host.natives();
         natives.exists(IS_ENTITY_IN_AIR)
-            // SAFETY: one entity handle in, one cell out.
-            && unsafe { natives.call::<1>(IS_ENTITY_IN_AIR, &[car as u64]) }
-                .is_some_and(|out| out[0] != 0)
+            // SAFETY: entity handle in, one cell out.
+            && unsafe { natives.call::<1>(IS_ENTITY_IN_AIR, &[car[0], car[1]]) }
+                .is_some_and(|out| (out[0] & 0xFF) != 0)
     }
 
-    fn velocity(&self, car: i32) -> [f32; 3] {
+    fn velocity(&self, car: Handle) -> [f32; 3] {
         let natives = self.host.natives();
         if !natives.exists(GET_ENTITY_SPEED_VECTOR) {
             return [0.0; 3];
         }
-        // SAFETY: entity and a relative flag in, a vector out.
-        unsafe { natives.call::<2>(GET_ENTITY_SPEED_VECTOR, &[car as u64, 0]) }.map_or(
-            [0.0; 3],
-            |out| {
-                let (x, y, z) = unpack_vec3(out[0], out[1]);
+        // SAFETY: entity handle and a relative flag in, a packed vector out.
+        unsafe {
+            natives.call::<2>(GET_ENTITY_SPEED_VECTOR, &[car[0], car[1], 0])
+        }
+        .map_or([0.0; 3], |out| {
+            let (x, y, z) = unpack_vec3(out);
+            if x.is_finite() && y.is_finite() && z.is_finite() {
                 [x, y, z]
-            },
-        )
+            } else {
+                [0.0; 3]
+            }
+        })
     }
 
-    fn push_center(&self, car: i32, impulse: [f32; 3]) {
+    fn push_center(&self, car: Handle, impulse: [f32; 3]) {
         if impulse.iter().any(|v| !v.is_finite()) {
             return;
         }
+        if impulse.iter().all(|&v| v == 0.0) {
+            return;
+        }
+        let natives = self.host.natives();
+        if !natives.exists(APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS) {
+            return;
+        }
         let vector = pack_vec3(impulse[0], impulse[1], impulse[2]);
-        let center = pack_vec3(0.0, 0.0, 0.0);
-        // SAFETY: same ten-cell layout as the existing center-of-mass call.
-        let _ = unsafe {
-            self.host.natives().invoke(
-                APPLY_FORCE_COM,
-                &[
-                    car as u64, 1, vector[0], vector[1], center[0], center[1], 0, 0, 1, 0,
-                ],
-            )
-        };
+        // SAFETY: verified nine-cell center-of-mass force layout.
+        unsafe {
+            natives.call_void(
+                APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS,
+                &[car[0], car[1], 1, vector[0], vector[1], 0, 0, 1, 0],
+            );
+        }
     }
 
-    fn push_at(&self, car: i32, force: [f32; 3], offset: [f32; 3]) {
+    fn push_at(&self, car: Handle, force: [f32; 3], offset: [f32; 3]) {
+        if force.iter().any(|v| !v.is_finite()) || offset.iter().any(|v| !v.is_finite()) {
+            return;
+        }
+        let natives = self.host.natives();
+        if !natives.exists(APPLY_FORCE_TO_ENTITY) {
+            return;
+        }
         let force = pack_vec3(force[0], force[1], force[2]);
         let offset = pack_vec3(offset[0], offset[1], offset[2]);
-        // SAFETY: same thirteen-cell layout as the existing offset-force call.
-        let _ = unsafe {
-            self.host.natives().invoke(
-                APPLY_FORCE,
+        // SAFETY: verified thirteen-cell offset-force layout.
+        unsafe {
+            natives.call_void(
+                APPLY_FORCE_TO_ENTITY,
                 &[
-                    car as u64, 1, force[0], force[1], offset[0], offset[1], 0, 0, 1, 1, 0, 1,
+                    car[0], car[1], 1, force[0], force[1], offset[0], offset[1], 0, 0, 1, 1, 0, 1,
                 ],
-            )
-        };
+            );
+        }
     }
 
     fn asset_ready(&self) -> bool {
         let natives = self.host.natives();
-        if !natives.exists(HAS_PTFX_LOADED) {
+        if !natives.exists(HAS_NAMED_PTFX_ASSET_LOADED) {
             return false;
         }
         // SAFETY: one asset hash in, one cell out.
-        let loaded = unsafe { natives.call::<1>(HAS_PTFX_LOADED, &[u64::from(ASSET)]) }
-            .is_some_and(|out| out[0] != 0);
-        if !loaded && natives.exists(REQUEST_PTFX) {
+        let loaded = unsafe {
+            natives.call::<1>(HAS_NAMED_PTFX_ASSET_LOADED, &[u64::from(ASSET)])
+        }
+        .is_some_and(|out| (out[0] & 0xFF) != 0);
+        if !loaded && natives.exists(REQUEST_NAMED_PTFX_ASSET) {
             // SAFETY: one asset hash in.
-            unsafe { natives.call_void(REQUEST_PTFX, &[u64::from(ASSET)]) };
+            unsafe { natives.call_void(REQUEST_NAMED_PTFX_ASSET, &[u64::from(ASSET)]) };
         }
         loaded
     }
 
-    fn effects(&mut self, car: i32, steer: f32, airborne: bool) {
+    fn effects(&mut self, car: Handle, steer: f32, airborne: bool) {
         let yawing = self.mode == Mode::Rocket && airborne && self.tank.level > 0.0;
         let jets = self.jets;
         let flames = self.style == Style::Boost;
@@ -466,7 +532,7 @@ impl Rig {
         &mut self,
         slot: usize,
         on: bool,
-        car: i32,
+        car: Handle,
         effect: u32,
         pos: [f32; 3],
         rot: [f32; 3],
@@ -477,31 +543,38 @@ impl Rig {
             return;
         }
         let natives = self.host.natives();
-        if !natives.exists(START_PTFX) || !self.asset_ready() {
+        if !natives.exists(START_PTFX_LOOPED_ON_ENTITY)
+            || !natives.exists(USE_PARTICLE_FX_ASSET)
+            || !self.asset_ready()
+        {
             return;
         }
         let handle = self.fx[slot];
         if handle > 0
-            && (!natives.exists(PTFX_EXISTS)
+            && (!natives.exists(DOES_PARTICLE_FX_LOOPED_EXIST)
                 // SAFETY: one particle handle in, one cell out.
-                || unsafe { natives.call::<1>(PTFX_EXISTS, &[handle as u64]) }
-                    .is_some_and(|out| out[0] != 0))
+                || unsafe {
+                    natives.call::<1>(
+                        DOES_PARTICLE_FX_LOOPED_EXIST,
+                        &[u64::from(handle as u32)],
+                    )
+                }
+                .is_some_and(|out| (out[0] & 0xFF) != 0))
         {
             return;
         }
-        if natives.exists(USE_PTFX) {
-            // SAFETY: one asset hash in.
-            unsafe { natives.call_void(USE_PTFX, &[u64::from(ASSET)]) };
-        }
+        // SAFETY: one asset hash in.
+        unsafe { natives.call_void(USE_PARTICLE_FX_ASSET, &[u64::from(ASSET)]) };
         let p = pack_vec3(pos[0], pos[1], pos[2]);
         let r = pack_vec3(rot[0], rot[1], rot[2]);
-        // SAFETY: effect, entity, two vectors, scale, four flags and one int.
+        // SAFETY: verified thirteen-cell looped entity PTFX layout.
         let started = unsafe {
             natives.call::<1>(
-                START_PTFX,
+                START_PTFX_LOOPED_ON_ENTITY,
                 &[
                     u64::from(effect),
-                    car as u64,
+                    car[0],
+                    car[1],
                     p[0],
                     p[1],
                     r[0],
@@ -515,7 +588,8 @@ impl Rig {
                 ],
             )
         };
-        self.fx[slot] = started.map_or(0, |out| out[0] as u32 as i32);
+        let handle = started.map_or(0, |out| out[0] as u32 as i32);
+        self.fx[slot] = if handle > 0 { handle } else { 0 };
         if self.fx[slot] <= 0 && !self.fx_warned {
             self.fx_warned = true;
             self.host.log(
@@ -531,11 +605,15 @@ impl Rig {
             return;
         }
         let natives = self.host.natives();
-        for hash in [STOP_PTFX, REMOVE_PTFX] {
+        for hash in [STOP_PARTICLE_FX_LOOPED, REMOVE_PARTICLE_FX] {
             if natives.exists(hash) {
                 // SAFETY: particle handle and a flag.
-                unsafe { natives.call_void(hash, &[handle as u64, 0]) };
+                unsafe { natives.call_void(hash, &[u64::from(handle as u32), 0]) };
             }
         }
     }
+}
+
+fn valid(h: Handle) -> bool {
+    h[0] != 0 || h[1] != 0
 }

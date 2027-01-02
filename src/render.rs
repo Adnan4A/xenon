@@ -612,7 +612,7 @@ impl Renderer {
                 if t.action == TuneAction::Thrusters {
                     let sub1 = if thrusters_armed {
                         format!(
-                            "ARMED • HOLD {thrust_binding} TO LIFT • W THRUST • S DESCEND • A/D STEER"
+                            "ARMED • HOLD {thrust_binding} TO FIRE • LB+DPAD LEFT MODE • RIGHT FLAMES"
                         )
                     } else {
                         format!("OFF • PRESS X TO ARM • HOLD {thrust_binding} TO FIRE")

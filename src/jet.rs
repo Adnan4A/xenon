@@ -74,7 +74,7 @@ pub struct Output {
     /// World velocity change for this step, applied at the center of mass.
     pub impulse: Vec3,
     /// Attitude couples, Rocket mode in the air only.
-    pub couples: [ForcePair; 3],
+    pub couples: [ForcePair; 2],
 }
 
 /// Fixed nozzle force means heavier vehicles accelerate less. Mass is estimated

@@ -20,7 +20,7 @@ A standalone native Linux **PengVIn** vehicle spawner and quick-care overlay (**
 - **Vehicle Care & Rocket Thrusters (`TUNE`):**
   - **Car Repair:** Restores body, engine health, petrol tank health, and fixes all tyres.
   - **Car Wash:** Resets vehicle dirt level and clears all dirt layers.
-  - **Thrusters:** Arm from the `THRUSTERS` card while sitting in the driver's seat of a road vehicle (cars, trucks, bikes — not boats, aircraft, trains, or trailers). Hold **E** (or **R1 / RB**, rebindable in PengVIn → Mods) to fire real rocket thrust through the game's physics forces — underbody lifters push along the car's own up axis and rear flames appear while firing, while the fire button alone **only lifts** (it never drives the car forward). **W** lights the rear rockets for forward thrust and climb, **S** cuts lift to descend and noses down, **A / D** steer/yaw in the air, and the car self-levels; gravity, suspension, and collisions stay untouched, position/rotation are never written, and releasing stops the thrust so the car falls and lands normally. The fire key is masked from the title while armed, so the same button cannot also trigger a vehicle control. Thrusters auto-disarm if you leave the vehicle or driver's seat, change vehicles, wreck, or end up in a non-road vehicle.
+  - **Thrusters:** Arm from the `THRUSTERS` card while sitting in the driver's seat of a road vehicle (cars, trucks, bikes — not boats, aircraft, trains, or trailers). Hold **E** (or **R1 / RB**, rebindable in PengVIn → Mods) to fire real jet forces through the game's physics forces; gravity, suspension, and collisions stay untouched, position/rotation are never written, and releasing stops the jets so the car falls and lands normally. **LB + D-Pad Left** (`G`) switches **Thrust / Rocket** mode, and **LB + D-Pad Right** (`H`) switches **Air / Boost** style (Boost adds flames, same physics). **Thrust mode** launches forward on rear jets while fan suction holds the car down; **LT** closes the jets and keeps suction. **Rocket mode** lifts and hovers on downward jets; **LT** descends gently, **RT** pushes forward, and the left stick yaws in the air. The air tank gives about 5 seconds of full flow (weaker near empty) and refills in about 30 seconds; bigger vehicles accelerate less and large trucks cannot hover. The fire key is masked from the title while armed. Thrusters auto-disarm if you leave the vehicle or driver's seat or switch vehicles.
 - **Optional Custom Card Art:** Drop PNG/JPEG/WebP images named `<model>.png`, `<model>.jpg`, or `<model>.webp` into `<mod_data_dir>/images/`; a custom image is used only when the game has no picture of that vehicle.
 
 ## Vehicle pictures: finding the game folder
@@ -40,7 +40,9 @@ Xenon looks for `data/ttdb/ui/ttdb_ui.ttpf` under the title folder PengVIn repor
 | Switch category (`VEHICLE`) | **Q / E** (while ribbon is open) | **L1 / R1** (`LB / RB`) |
 | Spawn / Apply / Arm thrusters | **Enter** or **Space** | **X / A** |
 | Fire thrusters (hold, when armed) | **E** (rebindable) | **R1 / RB** (rebindable) |
-| Fly while firing | **W** forward thrust/climb, **S** descend, **A / D** steer | Left Stick / Triggers |
+| Switch Thrust / Rocket mode | **G** | **LB + D-Pad Left** |
+| Switch Air / Boost style | **H** | **LB + D-Pad Right** |
+| Drive / descend / steer while firing | **W / S / A / D** | **RT / LT / Left Stick** |
 | Close | **Esc** or **Backspace** | **B** |
 
 ## Install
